@@ -4,11 +4,23 @@ $ErrorActionPreference = 'Stop'
 Write-Host '================================================'
 Write-Host '  법승도우미 - 로톡 빠른문의 설치'
 Write-Host '================================================'
-$hub = Join-Path $Desktop '법승도우미'
-if (-not ((Test-Path (Join-Path $hub 'BeopseungHub.exe')) -or (Test-Path (Join-Path $hub '법승도우미.exe')))) {
-  Write-Host "바탕화면에서 '법승도우미' 폴더를 찾지 못했습니다. 법승도우미를 먼저 설치해 주세요." -ForegroundColor Red
+# 법승도우미 폴더 찾기: 켜져 있는 법승도우미 프로그램 위치 → 바탕화면\법승도우미 → 바로가기
+$isHub = { param($d) $d -and ((Test-Path (Join-Path $d 'BeopseungHub.exe')) -or (Test-Path (Join-Path $d '법승도우미.exe'))) }
+$hub = $null
+foreach ($p in Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('법승도우미', 'BeopseungHub') }) {
+  try { $d = Split-Path $p.Path; if (& $isHub $d) { $hub = $d; break } } catch {}
+}
+if (-not $hub -and (& $isHub (Join-Path $Desktop '법승도우미'))) { $hub = Join-Path $Desktop '법승도우미' }
+if (-not $hub) {
+  $sh = New-Object -ComObject WScript.Shell
+  $lnks = @(Get-ChildItem $Desktop, ([Environment]::GetFolderPath('Programs')) -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue)
+  foreach ($l in $lnks) { try { $t = $sh.CreateShortcut($l.FullName).TargetPath; if ($t -and (& $isHub (Split-Path $t))) { $hub = Split-Path $t; break } } catch {} }
+}
+if (-not $hub) {
+  Write-Host "법승도우미 폴더를 찾지 못했습니다. 법승도우미를 켜 둔 상태로 다시 실행해 주세요." -ForegroundColor Red
   exit 1
 }
+Write-Host "법승도우미 폴더: $hub"
 $dest = Join-Path $hub '모듈\로톡문의'
 
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
