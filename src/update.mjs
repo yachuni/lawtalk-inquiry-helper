@@ -1,7 +1,7 @@
 // GitHub 자동 업데이트: 원격(main)에 새 버전이 있으면 받아서 반영한다.
 // data/, chrome-profile/, node_modules/ 등 .gitignore 대상(로그인·기록)은 건드리지 않는다.
 // 주의: 이 PC에서 직접 고친 프로그램 파일·문구는 업데이트 때 GitHub 버전으로 덮어써진다.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,6 +24,8 @@ function ensureRepo(repoUrl) {
 export function checkForUpdate({ apply = true } = {}) {
   const cfg = loadConfig();
   if (!cfg.updateRepo) return { ok: false, reason: '업데이트 저장소 설정 없음' };
+  // 개발 PC(.dev 파일이 있는 곳)는 작업 중인 내용을 덮어쓰지 않도록 업데이트하지 않음
+  if (existsSync(join(ROOT, '.dev'))) return { ok: true, updated: false, reason: '개발 PC' };
   if (!hasGit()) return { ok: false, reason: 'Git이 설치되어 있지 않음' };
   try {
     ensureRepo(cfg.updateRepo);
@@ -40,7 +42,7 @@ export function checkForUpdate({ apply = true } = {}) {
     git('reset', '--hard', '--quiet', 'origin/main');
     try { git('branch', '-M', 'main'); git('branch', '--set-upstream-to=origin/main', 'main'); } catch {}
     if (lockChanged || !existsSync(join(ROOT, 'node_modules'))) {
-      execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-audit', '--no-fund'], { cwd: ROOT, stdio: 'ignore', timeout: 300000, shell: true, windowsHide: true });
+      execSync('npm install --no-audit --no-fund', { cwd: ROOT, stdio: 'ignore', timeout: 300000, windowsHide: true });
     }
     const msg = git('log', '-1', '--format=%s');
     return { ok: true, updated: true, from: local.slice(0, 7), to: remote.slice(0, 7), message: msg };
