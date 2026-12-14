@@ -30,18 +30,19 @@ let notifier = null; // 법승도우미 연동 모드에서 새 문의 알림 �
 export function setNotifier(fn) { notifier = fn; }
 
 // 법승도우미 카드에 보여줄 요약
-export function hubStatus(version) {
+export function hubStatus(version, extra = {}) {
   const s = snapshot();
-  const pending = s.items.filter((i) => ['ready', 'error'].includes(i.state)).length;
+  const newCount = s.items.filter((i) => ['ready', 'error'].includes(i.state)).length;
+  const pending = newCount + (extra.todo || 0);
   const badges = [];
   if (s.lastError) badges.push({ text: s.lastError.includes('로그인') ? s.lastError.split('.')[0] : '확인 중 오류가 있어요', cls: 'warn' });
-  badges.push(pending ? { text: `처리 대기 ${pending}건`, cls: 'warn' } : { text: '처리 대기 없음', cls: 'ok' });
+  badges.push(newCount ? { text: `새 문의 처리 대기 ${newCount}건`, cls: 'warn' } : { text: '새 문의 처리 대기 없음', cls: 'ok' });
   if (s.lastScan) {
     const k = new Date(new Date(s.lastScan).getTime() + 9 * 3600 * 1000);
     badges.push({ text: `마지막 확인 ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}` });
   }
   badges.push({ text: `다음 순번 ${s.nextLawyer}` });
-  return { version, idle: !isBusy(), pending, badges };
+  return { version, idle: !isBusy() && !extra.busy, pending, badges };
 }
 
 let scanning = false;
@@ -204,9 +205,10 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
     it.state = 'done';
     it.doneAt = new Date().toISOString();
     it.lawyer = '성지현 팀장(직접 답변)';
+    it.track = { stage: 'drafting' }; // 답변 초안은 진행 확인 때 GPT가 만듦
     store.save(st);
     store.log({ at: fmtKst(it.doneAt), client: it.client, category: 'A', fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: '-', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: it.reason });
-    return ['A유형: 팀장님 직접 답변 대상으로 기록했습니다.'];
+    return ['A유형: 팀장님 직접 답변 대상으로 기록했습니다. 잠시 뒤 아래 [답변 진행]에 답변 초안이 준비됩니다.'];
   }
 
   const lw = cfg.lawyers.find((l) => l.name === lawyer);
@@ -234,6 +236,7 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   }
   it.state = 'done';
   it.doneAt = new Date().toISOString();
+  if (it.posted && !it.track) it.track = { stage: 'waitAnswer' };
   store.save(st);
   store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: lw.name, posted: it.posted ? 'O' : 'X', messaged: it.messaged ? 'O' : 'X', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: (it.dupNotes || []).join('; ') });
   return result.length ? result : ['게시·발송 없이 처리완료로 표시했습니다.'];

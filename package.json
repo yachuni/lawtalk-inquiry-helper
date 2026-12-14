@@ -1,6 +1,6 @@
 {
   "name": "lawtalk-inquiry-helper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "로톡 빠른문의 접수·분류·배정 도우미 (법무법인 법승 회생팀)",

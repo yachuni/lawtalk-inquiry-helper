@@ -3,10 +3,15 @@ import { getPage } from './browser.mjs';
 import { loadConfig } from './paths.mjs';
 import { withLock } from './lock.mjs';
 
+const THREAD_VIEW = '[data-topic-id][data-is-detailed-thread-view="true"][data-is-main-view]';
+const TOPICS = '[data-topic-id][data-is-main-view="true"]:not([data-is-detailed-thread-view="true"])';
+
 async function spacePage() {
   const cfg = loadConfig();
   const page = await getPage(cfg.chatSpaceUrl, { navigate: false });
-  if (!page.url().includes(new URL(cfg.chatSpaceUrl).pathname)) {
+  // 다른 화면이거나 스레드가 열려 있으면 스페이스 첫 화면으로 (입력칸을 헷갈리지 않게)
+  const threadOpen = await page.locator(THREAD_VIEW).count().catch(() => 0);
+  if (!page.url().includes(new URL(cfg.chatSpaceUrl).pathname) || threadOpen) {
     await page.goto(cfg.chatSpaceUrl, { waitUntil: 'domcontentloaded' });
   }
   if (page.url().includes('accounts.google.com')) {
@@ -44,37 +49,190 @@ export function postWithMention(mentionQuery, body) {
     if (before) throw new Error('구글챗 입력칸에 이미 쓰던 글이 있어 멈췄습니다. 입력칸을 비운 뒤 다시 승인해 주세요.');
     await box.click();
 
-    // 1) 멘션: "@" 후 이름을 천천히 입력해야 자동완성 목록이 뜸 → "이름 변호사" 항목 선택
-    await page.keyboard.type('@', { delay: 100 });
-    await page.waitForTimeout(800);
-    for (const ch of mentionQuery) await page.keyboard.type(ch, { delay: 150 });
-    const option = page.locator('li[role="option"]').filter({ hasText: `${mentionQuery} 변호사` }).first();
-    try {
-      await option.waitFor({ state: 'visible', timeout: 10000 });
-      await option.click();
-    } catch {
-      await clearBox(page, box);
-      throw new Error(`구글챗 자동완성에서 "${mentionQuery} 변호사"를 찾지 못해 등록을 멈췄습니다. (config.json의 mention 값 확인)`);
-    }
-    await page.waitForTimeout(500);
-    if ((await box.locator('[data-member-id^="user/"]').count()) === 0) {
-      await clearBox(page, box);
-      throw new Error('멘션 태그가 들어가지 않아 등록을 멈췄습니다.');
-    }
-
-    // 2) 본문: 줄바꿈은 Shift+Enter (Enter는 전송)
-    const lines = body.split('\n');
-    for (const line of lines) {
-      await page.keyboard.press('Shift+Enter');
-      if (line) await page.keyboard.insertText(line);
-    }
-    await page.waitForTimeout(400);
-
-    // 3) 전송 후 입력칸이 비었는지 확인
-    await page.keyboard.press('Enter');
-    await page.waitForTimeout(2500);
-    const left = (await box.innerText()).replace(/[​\s]/g, '');
-    if (left.length > 0) throw new Error('구글챗 전송을 확인하지 못했습니다. 스페이스 화면을 확인해 주세요.');
+    await typeMention(page, box, mentionQuery);
+    await typeBodyAndSend(page, box, body, true);
     return true;
+  });
+}
+
+// "@" 후 이름을 천천히 입력해야 자동완성 목록이 뜸 → "이름 변호사" 항목 선택
+async function typeMention(page, box, mentionQuery) {
+  await page.keyboard.type('@', { delay: 100 });
+  await page.waitForTimeout(800);
+  for (const ch of mentionQuery) await page.keyboard.type(ch, { delay: 150 });
+  const option = page.locator('li[role="option"]').filter({ hasText: mentionQuery }).filter({ hasText: /변호사|팀장|대리|과장|차장|실장|님/ }).first();
+  const anyOption = page.locator('li[role="option"]').filter({ hasText: mentionQuery }).first();
+  try {
+    await anyOption.waitFor({ state: 'visible', timeout: 10000 });
+    await ((await option.count()) ? option : anyOption).click();
+  } catch {
+    await clearBox(page, box);
+    throw new Error(`구글챗 자동완성에서 "${mentionQuery}"님을 찾지 못해 멈췄습니다. (config.json의 mention 값 확인)`);
+  }
+  await page.waitForTimeout(500);
+  if ((await box.locator('[data-member-id^="user/"]').count()) === 0) {
+    await clearBox(page, box);
+    throw new Error('멘션 태그가 들어가지 않아 멈췄습니다.');
+  }
+}
+
+// 본문 입력(줄바꿈은 Shift+Enter, Enter는 전송) 후 보내고 입력칸이 비었는지 확인
+async function typeBodyAndSend(page, box, body, newlineFirst) {
+  const lines = body.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0 || newlineFirst) await page.keyboard.press('Shift+Enter');
+    if (lines[i]) await page.keyboard.insertText(lines[i]);
+  }
+  await page.waitForTimeout(400);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(2500);
+  const left = (await box.innerText()).replace(/[​\s]/g, '');
+  if (left.length > 0) throw new Error('구글챗 전송을 확인하지 못했습니다. 스페이스 화면을 확인해 주세요.');
+}
+
+// ---------- 스레드(답장) ----------
+// 스페이스 글 찾기: 저장해 둔 topicId 우선, 없으면 "의뢰인 : 이름" 글 중 가장 최근 것. 안 보이면 위로 스크롤.
+async function findTopic(page, { topicId, client }) {
+  for (let i = 0; i < 15; i++) {
+    const loc = topicId
+      ? page.locator(`${TOPICS}[data-topic-id="${topicId}"]`)
+      : page.locator(TOPICS).filter({ hasText: `의뢰인 : ${client}` });
+    if (await loc.count()) return loc.last();
+    const list = page.locator(TOPICS).first();
+    if (await list.count()) await list.hover().catch(() => {});
+    await page.mouse.wheel(0, -4000);
+    await page.waitForTimeout(1200);
+  }
+  throw new Error(`스페이스에서 "${client}" 글을 찾지 못했습니다.`);
+}
+
+async function openThread(page, topic) {
+  const n = await topic.getAttribute('data-reply-count-to-display');
+  const btn = Number(n) > 0
+    ? topic.getByRole('button', { name: /답장 \d+개/ }).first()
+    : topic.getByRole('button', { name: /스레드에서 답장|대화목록에서 답장|^답장$/ }).first();
+  // 마우스를 올려야 나타나는 버튼이라 위치가 흔들림 → 올린 뒤 버튼을 직접 누름
+  await topic.locator('div[role="group"][data-id]').first().hover().catch(() => topic.hover());
+  await btn.waitFor({ state: 'attached', timeout: 10000 });
+  await btn.evaluate((b) => b.click());
+  await page.locator(THREAD_VIEW).first().waitFor({ state: 'visible', timeout: 15000 });
+  await page.waitForTimeout(1500);
+}
+
+function readRows(page) {
+  return page.evaluate((sel) => {
+    const t = document.querySelector(sel);
+    if (!t) return [];
+    const names = {};
+    for (const s of t.querySelectorAll('[data-member-id][data-name]')) names[s.getAttribute('data-member-id').split('/').pop()] = s.getAttribute('data-name');
+    return [...t.querySelectorAll('div[role="group"][data-id]')].map((r) => {
+      // 복사본을 화면 밖에 붙여 읽음: 줄바꿈 유지 + 인용·머리글 제거 + 구글챗이 지운 목록 번호(1. 2.) 되살림
+      const c = r.cloneNode(true);
+      c.querySelectorAll('[data-message-part="quoted-message"], [jsname="A9KrYd"]').forEach((e) => e.remove());
+      c.querySelectorAll('ol').forEach((ol) => {
+        let n = Number(ol.getAttribute('start')) || 1;
+        for (const li of ol.children) if (li.tagName === 'LI') li.insertBefore(document.createTextNode(`${n++}. `), li.firstChild);
+      });
+      c.querySelectorAll('ul > li').forEach((li) => li.insertBefore(document.createTextNode('- '), li.firstChild));
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;left:-100000px;top:0;width:900px;';
+      box.appendChild(c);
+      document.body.appendChild(box);
+      const raw = c.innerText;
+      box.remove();
+      const nm = (r.querySelector('[data-name]') || {}).getAttribute?.('data-name') || '';
+      const text = raw.split('\n').map((l) => l.trimEnd())
+        .filter((l) => !/^\s*,\s*$|^\s*(오전|오후)\s?\d{1,2}:\d{2}\s*$|^\d+(분|시간)( 전)?$|^방금( 전)?$|^나$|^인용됨$|^발신자$|^인용 종료|^인용된 원본|^수정함$|^반응 추가$|^\d+$/.test(l.trim()) && (!nm || l.trim() !== nm))
+        .join('\n').replace(/\n{3,}/g, '\n\n').trim();
+      const quoted = !!r.querySelector('[data-message-part="quoted-message"]');
+      const mentions = [...r.querySelectorAll('[data-member-id^="user/"]')].filter((m) => !m.closest('[jsname="A9KrYd"]') && !m.closest('[data-message-part="quoted-message"]')).map((m) => m.innerText.replace('@', '').trim()).filter(Boolean);
+      const uid = r.getAttribute('data-user-id');
+      const hasHeader = !!r.querySelector('[data-name]');
+      return { id: r.getAttribute('data-id'), uid, name: names[uid] || '', text, quoted, mentions, hasHeader };
+    });
+  }, THREAD_VIEW);
+}
+
+// 연속된 같은 사람의 줄을 하나로 합침 (이름 없는 줄 = 앞 사람의 이어진 메시지)
+function mergeRows(rows) {
+  const out = [];
+  for (const r of rows) {
+    const prev = out[out.length - 1];
+    if (prev && prev.uid === r.uid && !r.hasHeader) { prev.text = `${prev.text}\n${r.text}`.trim(); prev.ids.push(r.id); prev.quoted ||= r.quoted; prev.mentions.push(...r.mentions); }
+    else out.push({ ...r, ids: [r.id], mentions: [...r.mentions] });
+  }
+  for (const m of out) if (!m.name) m.name = out.find((x) => x.uid === m.uid && x.name)?.name || '';
+  return out;
+}
+
+// 글의 스레드를 읽어 [원글, 답장...] 과 완료 스티커 여부를 돌려줌 (읽기만 함)
+export function readThread(ref, doneEmoji) {
+  return withLock('gchat', async () => {
+    const { page } = await spacePage();
+    await page.waitForTimeout(1000);
+    const topic = await findTopic(page, ref);
+    const topicId = await topic.getAttribute('data-topic-id');
+    const labels = await topic.locator('[aria-label]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+    const reacted = !!doneEmoji && labels.some((l) => l && l.includes(doneEmoji) && /반응/.test(l));
+    const replyCount = Number(await topic.getAttribute('data-reply-count-to-display')) || 0;
+    let messages = [];
+    if (replyCount > 0) {
+      await openThread(page, topic);
+      messages = mergeRows(await readRows(page));
+      await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+    }
+    return { topicId, reacted, replyCount, messages };
+  });
+}
+
+// 스레드에 답장 (승인 후에만 호출). mention 이 있으면 맨 앞에 태그.
+export function replyInThread(ref, { mention, text }) {
+  return withLock('gchat', async () => {
+    const { page } = await spacePage();
+    await page.waitForTimeout(1000);
+    const topic = await findTopic(page, ref);
+    await openThread(page, topic);
+    const before = (await readRows(page)).length;
+    const box = page.locator(`${THREAD_VIEW} div[role="textbox"][contenteditable="true"], [data-is-detailed-thread-view="true"][data-group-id] div[role="textbox"][contenteditable="true"]`).last();
+    await box.waitFor({ state: 'visible', timeout: 15000 });
+    if ((await box.innerText()).replace(/[​\s]/g, '')) throw new Error('스레드 입력칸에 이미 쓰던 글이 있어 멈췄습니다.');
+    await box.click();
+    if (mention) await typeMention(page, box, mention);
+    await typeBodyAndSend(page, box, text, !!mention);
+    await page.waitForTimeout(1500);
+    const after = (await readRows(page)).length;
+    await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+    if (after <= before) throw new Error('스레드 답장이 올라갔는지 확인하지 못했습니다. 스페이스를 확인해 주세요.');
+    return true;
+  });
+}
+
+// 원글에 완료 스티커(반응) 달기. 이미 있으면 그대로 둠.
+export function addReaction(ref, emojiName) {
+  return withLock('gchat', async () => {
+    const { page } = await spacePage();
+    await page.waitForTimeout(1000);
+    const topic = await findTopic(page, ref);
+    const has = async () => (await topic.locator('[aria-label]').evaluateAll((els, e) => els.some((x) => (x.getAttribute('aria-label') || '').includes(e) && /반응/.test(x.getAttribute('aria-label'))), emojiName));
+    if (await has()) return 'already';
+    // 원글에 마우스를 올리면 뜨는 도구 막대의 [반응 추가]를 실제 마우스로 누름
+    const root = topic.locator('div[role="group"][data-id]').first();
+    await root.scrollIntoViewIfNeeded().catch(() => {});
+    const bb = await root.boundingBox();
+    if (!bb) throw new Error('스페이스 글 위치를 찾지 못했습니다.');
+    await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.min(20, bb.height / 2));
+    await page.waitForTimeout(1000);
+    const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
+    const p = pos.sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
+    if (!p) throw new Error('[반응 추가] 버튼을 찾지 못했습니다.');
+    await page.mouse.click(p.x, p.y);
+    const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
+    await search.waitFor({ state: 'visible', timeout: 10000 });
+    await search.fill(emojiName);
+    await page.waitForTimeout(1500);
+    await page.locator(`[role="menuitem"][aria-label=":${emojiName}:"], [role="menuitem"][aria-label*="${emojiName}"]`).filter({ visible: true }).first().click({ timeout: 10000 });
+    await page.waitForTimeout(2000);
+    if (!(await has())) { await page.keyboard.press('Escape'); throw new Error('완료 스티커가 달렸는지 확인하지 못했습니다.'); }
+    return 'added';
   });
 }

@@ -1,0 +1,41 @@
+﻿# 팀장님 PC용: 법승도우미\모듈\로톡문의 에 로톡 빠른문의 도우미를 설치 (GitHub에서 받음)
+param([string]$Desktop = [Environment]::GetFolderPath('Desktop'), [switch]$NoSetup)  # -Desktop/-NoSetup: 시험용
+$ErrorActionPreference = 'Stop'
+Write-Host '================================================'
+Write-Host '  법승도우미 - 로톡 빠른문의 설치'
+Write-Host '================================================'
+$hub = Join-Path $Desktop '법승도우미'
+if (-not ((Test-Path (Join-Path $hub 'BeopseungHub.exe')) -or (Test-Path (Join-Path $hub '법승도우미.exe')))) {
+  Write-Host "바탕화면에서 '법승도우미' 폴더를 찾지 못했습니다. 법승도우미를 먼저 설치해 주세요." -ForegroundColor Red
+  exit 1
+}
+$dest = Join-Path $hub '모듈\로톡문의'
+
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+  Write-Host 'Git 설치 중... (자동 업데이트용)'
+  winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements
+  Write-Host 'Git 설치가 끝났습니다. 이 창을 닫고 설치 파일을 한 번 더 실행해 주세요.' -ForegroundColor Yellow
+  exit 0
+}
+
+# 예전에 따로 설치해 쓰던 것이 켜져 있으면 끔
+try { Invoke-WebRequest http://127.0.0.1:3939/api/shutdown -Method Post -UseBasicParsing -TimeoutSec 3 | Out-Null; Start-Sleep 2 } catch {}
+
+if (-not (Test-Path (Join-Path $dest '.git'))) {
+  Write-Host '프로그램 받는 중...'
+  $env:GIT_TERMINAL_PROMPT = '0'
+  New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+  git clone https://github.com/yachuni/lawtalk-inquiry-helper.git "$dest"
+  if ($LASTEXITCODE -ne 0) { Write-Host '받기에 실패했습니다. 인터넷 연결을 확인하고 다시 실행해 주세요.' -ForegroundColor Red; exit 1 }
+}
+
+# 예전 따로 설치본(바탕화면\로톡간편문의도우미)이 있으면 로그인·기록을 옮겨 옴
+$old = Join-Path $Desktop '로톡간편문의도우미'
+if ((Test-Path (Join-Path $old 'chrome-profile')) -and -not (Test-Path (Join-Path $dest 'chrome-profile'))) {
+  Write-Host '예전 설치본의 로그인 정보와 기록을 옮기는 중...'
+  robocopy (Join-Path $old 'chrome-profile') (Join-Path $dest 'chrome-profile') /E /NFL /NDL /NJH /NJS | Out-Null
+  if (Test-Path (Join-Path $old 'data')) { robocopy (Join-Path $old 'data') (Join-Path $dest 'data') /E /NFL /NDL /NJH /NJS | Out-Null }
+}
+
+if ($NoSetup) { Write-Host '(시험: 설치.bat 생략)'; exit 0 }
+& cmd.exe /c "`"$(Join-Path $dest '설치.bat')`""

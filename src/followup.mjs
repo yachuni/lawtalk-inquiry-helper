@@ -1,0 +1,294 @@
+// 4·5단계 도우미: 스페이스 스레드를 읽어 답변 진행 상황을 보여주고,
+// 승인하면 (대표님 검토 요청 · 마감 리마인드 · 로톡 답변 게재 · 마무리 메시지 · 감사 답장 · 완료 스티커)를 대신 한다.
+// 밖으로 나가는 일은 모두 팀장님이 화면에서 승인한 뒤에만 한다. 스레드 읽기는 읽기만 한다.
+import * as lawtalk from './lawtalk.mjs';
+import * as gchat from './gchat.mjs';
+import * as gpt from './gpt.mjs';
+import * as store from './store.mjs';
+import { loadConfig } from './paths.mjs';
+import { fmtKst } from './core.mjs';
+
+const MAX_PART = 1900; // 로톡 입력칸 2000자 제한보다 조금 작게
+export const PART_SEP = '======== (여기서 나눠 보냄) ========';
+
+let tracking = false;
+let acting = 0;
+let lastTrack = null;
+export const isBusy = () => tracking || acting > 0;
+export const lastTrackAt = () => lastTrack;
+
+// 단계 이름 (화면 표시용)
+export const STAGE_TEXT = {
+  waitAnswer: '변호사님 답변 기다리는 중',
+  answered: '답변 도착 · 대표님 검토 요청 전',
+  reviewing: '대표님 검토 중',
+  drafting: '게재 문구 준비 중',
+  approved: '게재 승인됨 · 로톡 게재 대기',
+  posted: '로톡 게재 완료',
+  finished: '마무리 완료',
+};
+
+// 진행 확인 대상: 프로그램이 처리한 B/C(스페이스 등록) 또는 A유형, 최근 trackDays 일 이내, 마무리 전
+function trackable(it, cfg) {
+  if (it.state !== 'done' || !it.doneAt) return false;
+  if (it.track?.stage === 'finished' || it.track?.dismissed) return false;
+  if (Date.now() - new Date(it.doneAt).getTime() > (cfg.trackDays || 7) * 86400000) return false;
+  return it.category === 'A' || !!it.posted;
+}
+
+// 변호사 답변을 로톡에 보낼 덩어리로: "5. 답변" 앞뒤로 나누고, 2000자 넘으면 문단 단위로 더 나눔
+export function splitAnswer(text) {
+  let t = (text || '').replace(/\r\n/g, '\n').replace(/답변\s*초안/g, '답변').trim();
+  // 구글챗이 "1. 질문" 을 목록으로 바꾸며 번호를 지움 → "2." 가 있으면 "1." 을 되살림
+  t = t.replace(/^(\[[^\]\n]*\]\s*\n+)?(질문(?: 정리)?)[ \t]*$/m, (all, pre, h) => (/^\s*2\.\s/m.test(t) ? `${pre || ''}1. ${h}` : all));
+  const m = t.match(/^\s*5\.\s*답변/m);
+  let parts = m && m.index > 0 ? [t.slice(0, m.index), t.slice(m.index)] : [t];
+  const out = [];
+  for (let p of parts.map((x) => x.trim()).filter(Boolean)) {
+    while (p.length > MAX_PART) {
+      let cut = p.lastIndexOf('\n', MAX_PART);
+      if (cut < MAX_PART / 2) cut = p.lastIndexOf(' ', MAX_PART);
+      if (cut < MAX_PART / 2) cut = MAX_PART;
+      out.push(p.slice(0, cut).trim());
+      p = p.slice(cut).trim();
+    }
+    if (p) out.push(p);
+  }
+  return out;
+}
+export const joinParts = (parts) => parts.join(`\n\n${PART_SEP}\n\n`);
+export const parseParts = (text) => text.split(PART_SEP).map((x) => x.trim()).filter(Boolean);
+
+// 스레드 내용으로 단계 판단
+function judge(thread, cfg) {
+  const msgs = thread.messages;
+  if (!msgs.length) return { stage: 'waitAnswer' };
+  const teamUid = msgs[0].uid;
+  const rv = cfg.reviewer.name;
+  let ai = -1;
+  msgs.forEach((m, i) => { if (i > 0 && (m.uid !== teamUid || cfg.testSingleAccount) && m.text.length >= 150) ai = i; });
+  if (ai < 0) return { stage: 'waitAnswer' };
+  const after = msgs.slice(ai + 1);
+  const words = cfg.approvalWords || ['게재'];
+  const approved = after.some((m) => m.name.includes(rv) && m.text.length < 150 && words.some((w) => m.text.includes(w)));
+  const reviewReq = after.some((m) => (m.uid === teamUid && (m.mentions.some((x) => x.includes(rv)) || /검토/.test(m.text))) || m.name.includes(rv));
+  const thanked = approved && after.some((m, k) => m.uid === teamUid && k > after.findIndex((x) => x.name.includes(rv)));
+  return { stage: approved ? 'approved' : reviewReq ? 'reviewing' : 'answered', answer: msgs[ai].text, answerBy: msgs[ai].name, thanked };
+}
+
+// 주기적으로: 진행 중인 문의의 스레드를 차례로 읽어 단계 갱신
+export async function trackAll() {
+  if (tracking) return;
+  tracking = true;
+  try {
+    const cfg = loadConfig();
+    const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
+    for (const id of ids) {
+      try { await trackOne(id); } catch (e) {
+        const st = store.load();
+        if (st.items[id]) {
+          const t0 = st.items[id].track || {};
+          st.items[id].track = { stage: st.items[id].category === 'A' ? 'drafting' : 'waitAnswer', ...t0, error: `진행 확인 실패: ${e.message}${/찾지 못했/.test(e.message) ? ' (글이 지워졌다면 [목록에서 빼기]를 눌러 주세요)' : ''}` };
+          store.save(st);
+        }
+      }
+    }
+    lastTrack = new Date().toISOString();
+  } finally {
+    tracking = false;
+  }
+}
+
+// 같은 문의를 동시에 두 번 확인하지 않게 (자동 확인과 [다시 확인]이 겹칠 때)
+const inflight = new Map();
+export function trackOne(id) {
+  if (!inflight.has(id)) inflight.set(id, trackOneInner(id).finally(() => inflight.delete(id)));
+  return inflight.get(id);
+}
+async function trackOneInner(id) {
+  const cfg = loadConfig();
+  let st = store.load();
+  let it = st.items[id];
+  if (!it) return;
+  const tr = (it.track ||= { stage: it.category === 'A' ? 'drafting' : 'waitAnswer' });
+  delete tr.error;
+
+  if (it.category === 'A') {
+    // A: 답변 초안을 GPT로 한 번 만들어 둠 (팀장님이 고쳐서 게재)
+    if (!tr.parts) {
+      tr.stage = 'drafting'; store.save(st);
+      const draft = await gpt.draftAnswerA(it.client, it.content);
+      st = store.load(); it = st.items[id]; it.track.parts = splitAnswer(draft); it.track.answerBy = 'GPT 초안 (팀장님 확인)';
+      it.track.stage = it.track.answerPosted ? 'posted' : 'approved';
+      store.save(st);
+    }
+    await prepareClosing(id);
+    return;
+  }
+
+  // B/C: 스레드 읽기
+  const thread = await gchat.readThread({ topicId: tr.topicId, client: it.client }, cfg.doneEmoji);
+  st = store.load(); it = st.items[id]; const t = it.track;
+  t.topicId = thread.topicId;
+  t.lastCheck = new Date().toISOString();
+  if (thread.reacted) t.reacted ||= t.lastCheck;
+  const j = judge(thread, cfg);
+  if (j.answer && !t.answerPosted) {
+    // 답변이 바뀌었으면(수정본) 게재 문구도 새로
+    if (t.answer !== j.answer) { t.answer = j.answer; t.parts = splitAnswer(j.answer); delete t.partsEdited; }
+    t.answerBy = j.answerBy;
+  }
+  if (j.thanked) t.thanked ||= t.lastCheck;
+  if (t.answerPosted) t.stage = t.reacted && (t.closingSent || t.skipClosing) ? 'finished' : 'posted';
+  else t.stage = j.stage;
+  if (t.reacted && t.stage !== 'finished' && !t.answerPosted) t.stage = 'finished'; // 팀장님이 직접 다 끝낸 경우
+  store.save(st);
+  if (t.stage === 'approved') await prepareClosing(id);
+}
+
+// 게재 승인 뒤 마무리 메시지 초안 (한 번만)
+const closingJobs = new Map();
+function prepareClosing(id) {
+  if (!closingJobs.has(id)) closingJobs.set(id, prepareClosingInner(id).finally(() => closingJobs.delete(id)));
+  return closingJobs.get(id);
+}
+async function prepareClosingInner(id) {
+  let st = store.load();
+  let it = st.items[id];
+  if (!it?.track || it.track.closing || it.track.closingSent) return;
+  const answer = (it.track.parts || []).join('\n\n');
+  const closing = await gpt.draftClosingMessage(it.client, it.content, answer);
+  st = store.load(); it = st.items[id];
+  it.track.closing = closing;
+  store.save(st);
+}
+
+// 마감 임박(답변 대기) 여부
+export function needsReminder(it, cfg = loadConfig()) {
+  const t = it.track;
+  if (!t || t.stage !== 'waitAnswer' || t.reminded || !it.deadline) return false;
+  const left = new Date(it.deadline).getTime() - Date.now();
+  return left < (cfg.remindHoursBeforeDeadline || 6) * 3600000;
+}
+
+// 팀장님이 눌러야 할 일이 있는지 (법승도우미 카드 '할 일' 수)
+export function needsAction(it) {
+  const t = it.track;
+  if (!t || it.state !== 'done' || t.dismissed) return false;
+  return t.stage === 'answered' || t.stage === 'approved' || (t.stage === 'posted' && !t.reacted && it.category !== 'A') || needsReminder(it);
+}
+
+// ---------- 승인 후 실행 ----------
+async function withActing(id, fn) {
+  acting++;
+  try {
+    const r = await fn();
+    const st = store.load();
+    if (st.items[id]?.track) { delete st.items[id].track.error; store.save(st); }
+    return r;
+  } catch (e) {
+    const st = store.load();
+    if (st.items[id]?.track) { st.items[id].track.error = `멈춤: ${e.message}`; store.save(st); }
+    throw e;
+  } finally {
+    acting--;
+  }
+}
+
+// 대표님께 검토 요청 (스레드 답장)
+export function requestReview(id, { text }) {
+  return withActing(id, async () => {
+    const cfg = loadConfig();
+    const it = store.load().items[id];
+    await gchat.replyInThread({ topicId: it.track?.topicId, client: it.client }, { mention: cfg.reviewer.mention || null, text: text || cfg.reviewRequestText });
+    const st = store.load();
+    Object.assign(st.items[id].track, { reviewRequested: new Date().toISOString(), stage: 'reviewing' });
+    store.save(st);
+    return ['대표님께 검토 요청을 스레드에 올렸습니다.'];
+  });
+}
+
+// 담당 변호사님께 마감 리마인드 (스레드 답장)
+export function remind(id, { text }) {
+  return withActing(id, async () => {
+    const cfg = loadConfig();
+    const it = store.load().items[id];
+    const lw = cfg.lawyers.find((l) => l.name === it.lawyer);
+    await gchat.replyInThread({ topicId: it.track?.topicId, client: it.client }, { mention: lw?.mention, text: text || reminderText(it) });
+    const st = store.load();
+    st.items[id].track.reminded = new Date().toISOString();
+    store.save(st);
+    return ['담당 변호사님께 마감 안내를 스레드에 올렸습니다.'];
+  });
+}
+export const reminderText = (it) => `변호사님, 이 문의는 게재 마감이 ${fmtKst(it.deadline, true)}입니다. 시간 되실 때 답변 부탁드립니다.`;
+
+// 로톡 게재 + 마무리 메시지 + 감사 답장 + 완료 스티커 (체크한 것만, 이미 끝난 단계는 건너뜀)
+export function finish(id, { answerText, closing, doAnswer, doClosing, doThanks, doReaction }) {
+  return withActing(id, async () => {
+    const cfg = loadConfig();
+    let st = store.load();
+    let it = st.items[id];
+    const t = it.track;
+    const res = [];
+    if (answerText != null) { t.parts = parseParts(answerText); t.partsEdited = true; }
+    if (closing != null) t.closing = closing;
+    store.save(st);
+
+    if (doAnswer && !t.answerPosted) {
+      if (!t.parts?.length) throw new Error('게재할 답변이 비어 있습니다.');
+      const sent = t.partsSent || 0;
+      for (let k = sent; k < t.parts.length; k++) {
+        if (t.parts[k].length > 2000) throw new Error(`${k + 1}번째 덩어리가 2000자를 넘습니다. 구분선으로 나눠 주세요.`);
+        await lawtalk.sendMessage(id, t.parts[k]);
+        st = store.load(); st.items[id].track.partsSent = k + 1; store.save(st);
+      }
+      st = store.load(); it = st.items[id]; it.track.answerPosted = new Date().toISOString(); it.track.stage = 'posted'; store.save(st);
+      res.push(`로톡에 답변을 올렸습니다 (${it.track.parts.length}개 메시지).`);
+    }
+    st = store.load(); it = st.items[id];
+    if (doClosing && !it.track.closingSent) {
+      if (!it.track.answerPosted) throw new Error('답변 게재가 먼저 끝나야 마무리 메시지를 보냅니다.');
+      if (!it.track.closing?.trim()) throw new Error('마무리 메시지가 비어 있습니다.');
+      await lawtalk.sendMessage(id, it.track.closing);
+      st = store.load(); st.items[id].track.closingSent = new Date().toISOString(); store.save(st);
+      res.push('로톡에 마무리 메시지를 보냈습니다.');
+    } else if (!doClosing) { st = store.load(); st.items[id].track.skipClosing = true; store.save(st); }
+    st = store.load(); it = st.items[id];
+    if (it.category !== 'A') {
+      if (doThanks && !it.track.thanked) {
+        await gchat.replyInThread({ topicId: it.track.topicId, client: it.client }, { text: cfg.thanksText });
+        st = store.load(); st.items[id].track.thanked = new Date().toISOString(); store.save(st);
+        res.push('스레드에 감사 인사를 남겼습니다.');
+      }
+      if (doReaction && !it.track.reacted) {
+        await gchat.addReaction({ topicId: it.track.topicId, client: it.client }, cfg.doneEmoji);
+        st = store.load(); st.items[id].track.reacted = new Date().toISOString(); store.save(st);
+        res.push('스페이스 글에 완료 스티커를 달았습니다.');
+      }
+    }
+    st = store.load(); it = st.items[id];
+    const t2 = it.track;
+    if (t2.answerPosted && (t2.closingSent || t2.skipClosing) && (it.category === 'A' || t2.reacted || !doReaction)) {
+      t2.stage = 'finished'; t2.finishedAt = new Date().toISOString();
+      store.log({ at: fmtKst(t2.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: it.posted ? 'O' : '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `답변 게재 완료 (${t2.answerBy || ''})` });
+    }
+    store.save(st);
+    return res.length ? res : ['바뀐 것이 없습니다.'];
+  });
+}
+
+// 목록에서 빼기 (직접 처리한 경우)
+export function dismiss(id) {
+  const st = store.load();
+  if (st.items[id]) { st.items[id].track = { ...(st.items[id].track || {}), dismissed: true }; store.save(st); }
+}
+
+// 마무리 메시지 / A 답변 초안 다시 쓰기
+export async function regen(id, what) {
+  const st = store.load();
+  const it = st.items[id];
+  if (!it?.track) return;
+  if (what === 'answerA') { delete it.track.parts; store.save(st); await trackOne(id); }
+  else { delete it.track.closing; store.save(st); await prepareClosing(id); }
+}

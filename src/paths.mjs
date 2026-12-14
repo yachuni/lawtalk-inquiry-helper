@@ -1,6 +1,6 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const DATA_DIR = join(ROOT, 'data');
@@ -11,6 +11,10 @@ export const TEMPLATE_DIR = join(ROOT, 'templates');
 
 for (const d of [DATA_DIR, TMP_DIR]) mkdirSync(d, { recursive: true });
 
+// config.local.json(있으면)이 config.json 값을 덮어씀: 개발 PC 시험용. GitHub에 안 올라감.
 export function loadConfig() {
-  return JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8'));
+  const cfg = JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8'));
+  const local = join(ROOT, 'config.local.json');
+  if (existsSync(local)) Object.assign(cfg, JSON.parse(readFileSync(local, 'utf8')));
+  return cfg;
 }

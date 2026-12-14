@@ -1,11 +1,29 @@
 {
   "lawyers": [
-    { "name": "고경환", "mention": "고경환" },
-    { "name": "정연재", "mention": "정연재" },
-    { "name": "김지수", "mention": "김지수" },
-    { "name": "유현", "mention": "유현" },
-    { "name": "김채린", "mention": "김채린" },
-    { "name": "배성은", "mention": "배성은" }
+    {
+      "name": "고경환",
+      "mention": "고경환"
+    },
+    {
+      "name": "정연재",
+      "mention": "정연재"
+    },
+    {
+      "name": "김지수",
+      "mention": "김지수"
+    },
+    {
+      "name": "유현",
+      "mention": "유현"
+    },
+    {
+      "name": "김채린",
+      "mention": "김채린"
+    },
+    {
+      "name": "배성은",
+      "mention": "배성은"
+    }
   ],
   "firmName": "법무법인 법승",
   "phone": "02-782-9980",
@@ -16,5 +34,24 @@
   "debugPort": 9333,
   "serverPort": 3939,
   "autoScanMinutes": 3,
-  "updateRepo": "https://github.com/yachuni/lawtalk-inquiry-helper.git"
+  "updateRepo": "https://github.com/yachuni/lawtalk-inquiry-helper.git",
+  "reviewer": {
+    "name": "이승우",
+    "mention": "이승우"
+  },
+  "reviewRequestText": "대표님 시간되실때 검토부탁드립니다.",
+  "approvalWords": [
+    "게재",
+    "진행",
+    "승인",
+    "올려",
+    "좋습니다",
+    "OK",
+    "ok"
+  ],
+  "thanksText": "넵 감사합니다 대표님!!",
+  "doneEmoji": "2026-03-27-161241",
+  "remindHoursBeforeDeadline": 6,
+  "trackMinutes": 10,
+  "trackDays": 7
 }

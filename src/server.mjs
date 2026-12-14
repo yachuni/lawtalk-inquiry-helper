@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { ROOT, loadConfig } from './paths.mjs';
 import { ensureChrome, getPage } from './browser.mjs';
 import * as core from './core.mjs';
+import * as fu from './followup.mjs';
 import { checkForUpdate } from './update.mjs';
 
 const cfg = loadConfig();
@@ -32,6 +33,35 @@ async function focusApp() {
   const app = await getPage(appUrl, { navigate: false });
   await app.bringToFront();
 }
+// 화면용 상태: 기본 상태 + 답변 진행(4·5단계) 정보
+function fullState() {
+  const s = core.snapshot();
+  for (const i of s.items) {
+    if (!i.track || i.track.dismissed) continue;
+    i.trackView = {
+      stageText: fu.STAGE_TEXT[i.track.stage] || i.track.stage,
+      action: fu.needsAction(i),
+      remind: fu.needsReminder(i),
+      reminderText: fu.reminderText(i),
+      answerText: i.track.parts ? fu.joinParts(i.track.parts) : '',
+      sep: fu.PART_SEP,
+      reviewText: cfg.reviewRequestText,
+      reviewer: cfg.reviewer.name,
+    };
+  }
+  s.tracking = fu.isBusy();
+  s.lastTrack = fu.lastTrackAt();
+  return s;
+}
+function hubStatus() {
+  const items = Object.values(core.snapshot().items);
+  const todo = items.filter((i) => fu.needsAction(i)).length;
+  const st = core.hubStatus(VERSION, { todo, busy: fu.isBusy() });
+  if (todo) st.badges.splice(1, 0, { text: `답변 진행 할 일 ${todo}건`, cls: 'warn' });
+  return st;
+}
+const busy = () => core.isBusy() || fu.isBusy();
+
 const html = () => readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
 
 function send(res, code, body, type = 'application/json; charset=utf-8') {
@@ -51,10 +81,11 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const m = url.pathname.match(/^\/api\/items\/([\w-]+)\/(\w+)$/);
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
-    if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, core.snapshot());
+    if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, fullState());
+    if (req.method === 'POST' && url.pathname === '/api/track') { fu.trackAll(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
     // 법승도우미용: 상태(카드 표시), 화면 보기, 끄기
-    if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, core.hubStatus(VERSION));
+    if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, hubStatus());
     if (req.method === 'POST' && (url.pathname === '/api/focus' || url.pathname === '/api/show')) {
       // 법승도우미는 2초만 기다리므로 먼저 답하고 화면은 그 뒤에 띄운다
       send(res, 200, { ok: true });
@@ -73,6 +104,14 @@ const server = http.createServer(async (req, res) => {
       if (action === 'skip') { core.skip(id); return send(res, 200, { ok: true }); }
       if (action === 'regen') { await core.regenerate(id); return send(res, 200, { ok: true }); }
       if (action === 'followup') { core.dismissFollowup(id); return send(res, 200, { ok: true }); }
+      // 4·5단계 (답변 진행)
+      if (action === 'review') return send(res, 200, { ok: true, messages: await fu.requestReview(id, body) });
+      if (action === 'remind') return send(res, 200, { ok: true, messages: await fu.remind(id, body) });
+      if (action === 'finish') return send(res, 200, { ok: true, messages: await fu.finish(id, body) });
+      if (action === 'trackdismiss') { fu.dismiss(id); return send(res, 200, { ok: true }); }
+      if (action === 'trackcheck') { await fu.trackOne(id); return send(res, 200, { ok: true }); }
+      if (action === 'regenclosing') { await fu.regen(id, 'closing'); return send(res, 200, { ok: true }); }
+      if (action === 'regenanswer') { await fu.regen(id, 'answerA'); return send(res, 200, { ok: true }); }
       if (action === 'open') {
         const p = await getPage(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
         await p.goto(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
@@ -108,13 +147,17 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
   } catch (e) {
     console.error('크롬 시작 실패:', e.message);
   }
+  // 답변 진행 상황(스레드) 확인: 처음 1분 뒤, 그 뒤 trackMinutes 마다 (새 문의 확인 중이면 다음으로)
+  const track = () => { if (!core.isBusy()) fu.trackAll().catch((e) => console.error('진행 확인 실패:', e.message)); };
+  setTimeout(track, 60 * 1000);
+  setInterval(track, (cfg.trackMinutes || 10) * 60 * 1000);
   if (cfg.autoScanMinutes > 0) {
     setInterval(() => core.scan(), cfg.autoScanMinutes * 60 * 1000);
     console.log(`${cfg.autoScanMinutes}분마다 새 문의를 자동 확인합니다.`);
   }
   // 30분마다 GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
   setInterval(() => {
-    if (core.isBusy()) return;
+    if (busy()) return;
     const r = checkForUpdate();
     if (r.updated) {
       console.log(`업데이트 적용: ${r.message} → 재시작`);

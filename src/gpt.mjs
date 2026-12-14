@@ -69,6 +69,23 @@ export async function draftInterimMessage(clientName, content) {
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
+const signature = (cfg) => `${cfg.firmName}\n상담전화 : ${cfg.phone}`;
+
+// 답변 게재 뒤 보낼 마무리 메시지 (GPT 공감 문장 + 서명 그대로)
+export async function draftClosingMessage(clientName, content, answer) {
+  const cfg = loadConfig();
+  const tpl = readFileSync(join(TEMPLATE_DIR, '마무리지시문.txt'), 'utf8');
+  const body = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 답변: (answer || '').slice(0, 2500), 법인명: cfg.firmName }));
+  return `${body.trim()}\n\n${signature(cfg)}`;
+}
+
+// A유형(회생·파산만): 팀장님이 고쳐 쓸 답변 초안
+export async function draftAnswerA(clientName, content) {
+  const cfg = loadConfig();
+  const tpl = readFileSync(join(TEMPLATE_DIR, 'A답변지시문.txt'), 'utf8');
+  return (await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName }), null, 300000)).trim();
+}
+
 export function buildSpacePost(vars) {
   const tpl = readFileSync(join(TEMPLATE_DIR, '스페이스등록양식.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/\s+$/, '');
   return fill(tpl, vars);

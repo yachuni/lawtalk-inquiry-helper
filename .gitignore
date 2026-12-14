@@ -6,3 +6,4 @@ data/
 *.zip
 *.log
 .dev
+config.local*.json

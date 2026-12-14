@@ -60,5 +60,8 @@ if not exist "%CHROME%" set "CHROME=%LOCALAPPDATA%\Google\Chrome\Application\chr
 start "" "%CHROME%" --user-data-dir="%~dp0chrome-profile" --no-first-run --no-default-browser-check https://www.lawtalk.co.kr/manager/inquiry https://chat.google.com/u/0/app/chat/AAQAafxNQfY
 
 echo.
-echo 설치가 끝났습니다. 앞으로는 "실행.bat" 을 더블클릭해서 사용하세요.
+echo 설치가 끝났습니다.
+echo  - 법승도우미 안에 설치했다면: 법승도우미 화면의 "로톡 빠른문의" 카드에서 켜고 [화면 보기]로 엽니다.
+echo    (카드가 아직 없으면 법승도우미가 업데이트된 뒤 나타납니다. 법승도우미를 껐다 켜도 됩니다.)
+echo  - 따로 쓰는 경우: "실행.bat" 을 더블클릭하세요.
 pause

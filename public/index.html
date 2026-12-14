@@ -43,6 +43,9 @@
   .toast { position:fixed; right:20px; bottom:20px; background:#1f2328; color:#fff; padding:12px 16px; border-radius:8px; max-width:420px; white-space:pre-wrap; display:none; z-index:10; }
   .toast.err { background:var(--err); }
   .mention { color:var(--b); font-weight:bold; }
+  .stage { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:bold; background:#eef2ff; color:#3730a3; }
+  .stage.todo { background:#fff7ed; color:var(--warn); }
+  input.txt { font:inherit; font-size:13px; border:1px solid var(--line); border-radius:6px; padding:6px 8px; width:100%; }
 </style>
 </head>
 <body>
@@ -57,6 +60,8 @@
   <div id="followups"></div>
   <h2>처리 대기</h2>
   <div id="pending"></div>
+  <h2>답변 진행 <span class="muted" style="font-weight:normal">— 변호사님 답변 → 대표님 검토 → 로톡 게재 → 마무리 (<span id="trackMeta"></span>) <button onclick="trackNow()" id="trackBtn" style="padding:3px 10px;font-size:12px">지금 확인</button></span></h2>
+  <div id="tracks"></div>
   <h2>최근 처리 내역</h2>
   <div id="done"></div>
 </main>
@@ -149,10 +154,72 @@ function pendingCard(it) {
 }
 
 function doneCard(it) {
-  const res = it.state === 'skipped' ? '건너뜀' : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`;
+  const fin = it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
+  const res = (it.state === 'skipped' ? '건너뜀' : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
     <span class="muted">${res}</span><span style="flex:1"></span><span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
+}
+
+function trackCard(it) {
+  const t = it.track, v = it.trackView, cat = it.category;
+  const posted = !!t.answerPosted;
+  const head = `<div class="row"><span class="name">${esc(it.client)}</span>
+      <span class="badge ${cat}">${cat}</span>
+      <span class="muted">${cat === 'A' ? '팀장님 직접 답변' : esc(it.lawyer) + ' 변호사'}</span>
+      <span class="stage ${v.action ? 'todo' : ''}">${esc(v.stageText)}</span>
+      <span class="sp" style="flex:1"></span>
+      <span class="muted">게재 마감 <b>${esc(it.deadlineText)}</b></span></div>
+    ${t.error ? `<div class="errbox">${esc(t.error)}</div>` : ''}`;
+  const tail = (extra) => `<div class="actions"><span class="sp"></span>${extra || ''}
+      <button onclick="openChat('${it.id}')">로톡에서 보기</button>
+      ${cat !== 'A' ? `<button onclick="tact('${it.id}','trackcheck','스레드를 다시 확인했습니다.')">다시 확인</button>` : ''}
+      <button onclick="tdismiss('${it.id}')">목록에서 빼기</button></div>`;
+  let body = '';
+  if (t.stage === 'waitAnswer' || !t.stage) {
+    body = v.remind
+      ? `<div class="warn">⏰ 마감이 가까운데 아직 답변이 없습니다. 담당 변호사님께 스레드로 안내할까요?</div>
+         <div style="margin-top:8px"><input class="txt" data-k="remindText" value="${esc(v.reminderText)}"></div>
+         ${tail(`<button class="primary" onclick="remind('${it.id}')">변호사님께 마감 안내</button>`)}`
+      : `<div class="muted" style="margin-top:8px">스페이스 스레드에 답변이 올라오면 자동으로 알려드립니다.${t.reminded ? ' (마감 안내 보냄)' : ''}</div>${tail()}`;
+  } else if (t.stage === 'answered') {
+    body = `<details style="margin-top:8px" open><summary class="muted">${esc(t.answerBy)} 답변 보기</summary><div class="content" style="max-height:220px">${esc(t.answer)}</div></details>
+      <div style="margin-top:8px"><label class="t">대표님께 보낼 말 <span class="muted">(앞에 @${esc(v.reviewer)} 변호사 태그가 붙어 스레드에 답장으로 올라갑니다)</span></label>
+      <input class="txt" data-k="reviewText" value="${esc(v.reviewText)}"></div>
+      ${tail(`<button class="primary" onclick="review('${it.id}')">대표님께 검토 요청</button>`)}`;
+  } else if (t.stage === 'reviewing') {
+    body = `<div class="muted" style="margin-top:8px">대표님 답장을 기다리는 중입니다. "게재 진행" 답장이 오면 로톡에 올릴 문구를 준비해 드립니다.</div>${tail()}`;
+  } else if (t.stage === 'drafting') {
+    body = `<div class="muted" style="margin-top:8px">GPT가 ${cat === 'A' ? '답변 초안을' : '문구를'} 준비하고 있습니다… (1~2분)</div>${tail()}`;
+  } else if (!['approved', 'posted'].includes(t.stage)) {
+    body = tail();
+  } else {
+    const isA = cat === 'A';
+    body = `${isA ? '<div class="warn" style="background:#f5f3ff;border-color:#ddd6fe;color:var(--a)">GPT 초안입니다. 꼭 읽고 고친 뒤 게재해 주세요.</div>' : `<div class="muted" style="margin-top:6px">${esc(t.answerBy || '')} 답변 · 대표님 게재 승인 확인됨</div>`}
+      <div class="grid">
+        <div><label class="t">로톡에 올릴 답변 <span class="muted">(구분선마다 메시지 하나씩, 2000자 이내)</span></label>
+          <textarea data-k="answerText" style="min-height:300px" ${posted ? 'disabled' : ''}>${esc(v.answerText)}</textarea></div>
+        <div><label class="t">마무리 메시지 <span class="muted">(답변 다음에 보냄)</span></label>
+          <textarea data-k="closing" style="min-height:300px" ${t.closingSent ? 'disabled' : ''} placeholder="GPT가 작성 중입니다…">${esc(t.closing || '')}</textarea></div>
+      </div>
+      <div class="actions">
+        <label><input type="checkbox" data-k="doAnswer" ${posted ? 'disabled' : 'checked'}> 로톡에 답변 게재${posted ? ' ✔' : ''}</label>
+        <label><input type="checkbox" data-k="doClosing" ${t.closingSent ? 'disabled' : 'checked'}> 마무리 메시지${t.closingSent ? ' ✔' : ''}</label>
+        ${isA ? '' : `<label><input type="checkbox" data-k="doThanks" ${t.thanked ? 'disabled' : 'checked'}> 스레드에 감사 인사${t.thanked ? ' ✔' : ''}</label>
+        <label><input type="checkbox" data-k="doReaction" ${t.reacted ? 'disabled' : 'checked'}> 완료 스티커${t.reacted ? ' ✔' : ''}</label>`}
+      </div>
+      ${tail(`${isA && !posted ? `<button onclick="tregen('${it.id}','regenanswer')">답변 초안 다시 쓰기</button>` : ''}
+        ${!t.closingSent ? `<button onclick="tregen('${it.id}','regenclosing')">마무리 다시 쓰기</button>` : ''}
+        <button class="primary" onclick="finish('${it.id}')">승인 후 진행</button>`)}`;
+  }
+  return `<div class="card" data-id="${it.id}" onfocusin="editing.add('${it.id}')">${head}${body}</div>`;
+}
+
+function keepRender(el, list, cardFn, emptyText) {
+  const keep = {};
+  for (const id of editing) { const c = el.querySelector(`[data-id="${id}"]`); if (c) keep[id] = c; }
+  el.innerHTML = list.length ? list.map((i) => keep[i.id] ? `<div data-keep="${i.id}"></div>` : cardFn(i)).join('') : `<div class="empty">${emptyText}</div>`;
+  for (const [id, c] of Object.entries(keep)) { const ph = el.querySelector(`[data-keep="${id}"]`); if (ph) ph.replaceWith(c); }
 }
 
 function render() {
@@ -168,12 +235,14 @@ function render() {
      <button onclick="openChat('${i.id}')">로톡에서 보기</button><button onclick="act('${i.id}','followup')">확인함</button></div></div>`).join('') : '';
 
   const pend = S.items.filter((i) => ['new', 'ready', 'error'].includes(i.state)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
-  const pendEl = document.getElementById('pending');
   // 수정 중인 카드는 유지
-  const keep = {};
-  for (const id of editing) { const el = pendEl.querySelector(`[data-id="${id}"]`); if (el) keep[id] = el; }
-  pendEl.innerHTML = pend.length ? pend.map((i) => keep[i.id] ? `<div data-keep="${i.id}"></div>` : pendingCard(i)).join('') : `<div class="empty">처리할 새 문의가 없습니다.</div>`;
-  for (const [id, el] of Object.entries(keep)) { const ph = pendEl.querySelector(`[data-keep="${id}"]`); if (ph) ph.replaceWith(el); else editing.delete(id); }
+  keepRender(document.getElementById('pending'), pend, pendingCard, '처리할 새 문의가 없습니다.');
+
+  const tr = S.items.filter((i) => i.trackView && i.track.stage !== 'finished').sort((a, b) => (b.trackView.action - a.trackView.action) || a.deadline.localeCompare(b.deadline));
+  keepRender(document.getElementById('tracks'), tr, trackCard, '진행 중인 답변이 없습니다.');
+  document.getElementById('trackMeta').textContent = S.tracking ? '확인 중…' : S.lastTrack ? `마지막 확인 ${new Date(S.lastTrack).toLocaleTimeString('ko-KR')}` : '곧 확인합니다';
+  document.getElementById('trackBtn').disabled = S.tracking;
+  for (const id of [...editing]) if (!document.querySelector(`.card[data-id="${id}"]`)) editing.delete(id);
 
   const done = S.items.filter((i) => ['done', 'skipped'].includes(i.state)).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 15);
   document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="empty">아직 없습니다.</div>`;
@@ -219,6 +288,46 @@ async function act(id, action) {
 async function skip(id) { if (await ask('이 문의를 건너뛸까요?\n(게시·발송 없이 목록에서 내립니다)')) act(id, 'skip'); }
 async function regen(id) { toast('GPT가 다시 작성 중입니다…'); editing.delete(id); await act(id, 'regen'); toast('다시 작성했습니다.'); }
 async function openChat(id) { try { await api(`/api/items/${id}/open`, {}); } catch (e) { toast(e.message, true); } }
+
+// ---------- 답변 진행 ----------
+function readT(id) {
+  const card = document.querySelector(`.card[data-id="${id}"]`);
+  const v = (k) => { const el = card.querySelector(`[data-k="${k}"]`); return !el ? undefined : el.type === 'checkbox' ? (el.checked && !el.disabled) : el.disabled ? undefined : el.value; };
+  return { card, remindText: v('remindText'), reviewText: v('reviewText'), answerText: v('answerText'), closing: v('closing'), doAnswer: !!v('doAnswer'), doClosing: !!v('doClosing'), doThanks: !!v('doThanks'), doReaction: !!v('doReaction') };
+}
+async function trun(id, action, body, confirmText) {
+  if (confirmText && !(await ask(confirmText))) return;
+  const card = document.querySelector(`.card[data-id="${id}"]`);
+  card?.querySelectorAll('button').forEach((b) => (b.disabled = true));
+  toast('진행 중입니다. 크롬 창을 건드리지 말고 기다려 주세요…');
+  try { const r = await api(`/api/items/${id}/${action}`, body || {}); editing.delete(id); toast((r.messages || ['완료했습니다.']).join('\n')); }
+  catch (e) { toast(e.message, true); }
+  card?.querySelectorAll('button').forEach((b) => (b.disabled = false));
+  refresh();
+}
+function tact(id, action, msg) { toast('확인 중입니다…'); return trun(id, action).then(() => msg && toast(msg)); }
+function tregen(id, action) { editing.delete(id); toast('GPT가 다시 쓰는 중입니다… (1~2분)'); return trun(id, action); }
+async function tdismiss(id) { if (await ask('이 문의를 답변 진행 목록에서 뺄까요?\n(직접 처리하신 경우. 로톡·스페이스에는 아무것도 하지 않습니다)')) trun(id, 'trackdismiss'); }
+async function trackNow() { await api('/api/track', {}); toast('스페이스 스레드를 확인합니다. 건마다 몇 초씩 걸립니다.'); refresh(); }
+function review(id) {
+  const d = readT(id);
+  trun(id, 'review', { text: d.reviewText }, `구글챗 스레드에 다음 답장을 올립니다.\n\n@대표님 ${d.reviewText}\n\n진행할까요?`);
+}
+function remind(id) {
+  const d = readT(id);
+  trun(id, 'remind', { text: d.remindText }, `구글챗 스레드에 담당 변호사님 태그로 다음 답장을 올립니다.\n\n${d.remindText}\n\n진행할까요?`);
+}
+function finish(id) {
+  const d = readT(id);
+  const what = [];
+  if (d.doAnswer) { const n = (d.answerText || '').split(S.items.find((i) => i.id === id).trackView.sep).filter((x) => x.trim()).length; what.push(`로톡에 답변 게재 (메시지 ${n}개)`); }
+  if (d.doClosing) what.push('로톡에 마무리 메시지 발송');
+  if (d.doThanks) what.push('구글챗 스레드에 감사 인사 답장');
+  if (d.doReaction) what.push('구글챗 원글에 완료 스티커');
+  if (!what.length) return toast('체크된 항목이 없습니다.', true);
+  delete d.card;
+  trun(id, 'finish', d, `다음을 진행합니다.\n\n- ${what.join('\n- ')}\n\n로톡에 올라간 답변은 되돌릴 수 없습니다. 진행할까요?`);
+}
 
 refresh();
 setInterval(refresh, 3000);
