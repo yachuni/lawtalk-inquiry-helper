@@ -61,6 +61,16 @@
   <div id="done"></div>
 </main>
 <div class="toast" id="toast"></div>
+<!-- 확인 창: 자동화 크롬에서는 브라우저 기본 confirm()이 자동 취소되므로 화면 안에 직접 그린다 -->
+<div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:20;align-items:center;justify-content:center">
+  <div style="background:#fff;border-radius:10px;padding:22px 24px;max-width:520px;width:90%;box-shadow:0 10px 30px rgba(0,0,0,.25)">
+    <div id="modalText" style="white-space:pre-wrap;line-height:1.6;font-size:15px"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:18px">
+      <button id="modalNo">취소</button>
+      <button id="modalYes" class="primary">진행</button>
+    </div>
+  </div>
+</div>
 
 <script>
 let S = null;
@@ -77,6 +87,16 @@ async function api(path, body) {
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || '오류');
   return j;
+}
+function ask(msg) {
+  return new Promise((resolve) => {
+    const m = document.getElementById('modal');
+    document.getElementById('modalText').textContent = msg;
+    m.style.display = 'flex';
+    const done = (v) => { m.style.display = 'none'; resolve(v); };
+    document.getElementById('modalYes').onclick = () => done(true);
+    document.getElementById('modalNo').onclick = () => done(false);
+  });
 }
 async function scan() { await api('/api/scan', {}); refresh(); }
 
@@ -179,7 +199,7 @@ async function approve(id) {
     if (d.doMessage) what.push('로톡에 중간 안내 메시지 발송');
     if (!what.length) what.push('게시·발송 없이 처리완료로 표시');
   }
-  if (!confirm(`다음을 진행합니다.\n\n- ${what.join('\n- ')}\n\n진행할까요?`)) return;
+  if (!(await ask(`다음을 진행합니다.\n\n- ${what.join('\n- ')}\n\n진행할까요?`))) return;
   card.querySelectorAll('button').forEach((b) => (b.disabled = true));
   toast('진행 중입니다. 크롬 창을 건드리지 말고 기다려 주세요…');
   try {
@@ -196,7 +216,7 @@ async function act(id, action) {
   try { await api(`/api/items/${id}/${action}`, {}); editing.delete(id); } catch (e) { toast(e.message, true); }
   refresh();
 }
-async function skip(id) { if (confirm('이 문의를 건너뛸까요? (게시·발송 없이 목록에서 내립니다)')) act(id, 'skip'); }
+async function skip(id) { if (await ask('이 문의를 건너뛸까요?\n(게시·발송 없이 목록에서 내립니다)')) act(id, 'skip'); }
 async function regen(id) { toast('GPT가 다시 작성 중입니다…'); editing.delete(id); await act(id, 'regen'); toast('다시 작성했습니다.'); }
 async function openChat(id) { try { await api(`/api/items/${id}/open`, {}); } catch (e) { toast(e.message, true); } }
 
