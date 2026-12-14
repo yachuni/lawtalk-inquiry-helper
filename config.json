@@ -1,0 +1,19 @@
+{
+  "lawyers": [
+    { "name": "고경환", "mention": "고경환" },
+    { "name": "정연재", "mention": "정연재" },
+    { "name": "김지수", "mention": "김지수" },
+    { "name": "유현", "mention": "유현" },
+    { "name": "김채린", "mention": "김채린" },
+    { "name": "배성은", "mention": "배성은" }
+  ],
+  "firmName": "법무법인 법승",
+  "phone": "02-782-8980",
+  "postWindowHours": 48,
+  "lawtalkInquiryUrl": "https://www.lawtalk.co.kr/manager/inquiry",
+  "chatSpaceUrl": "https://chat.google.com/u/0/app/chat/AAQAafxNQfY",
+  "chromePath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "debugPort": 9333,
+  "serverPort": 3939,
+  "autoScanMinutes": 3
+}

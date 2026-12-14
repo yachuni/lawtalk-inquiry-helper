@@ -1,0 +1,7 @@
+# PC마다 다른 것 (로그인·기록·임시파일) — 절대 올리지 않음
+node_modules/
+chrome-profile/
+data/
+.tmp/
+*.zip
+*.log

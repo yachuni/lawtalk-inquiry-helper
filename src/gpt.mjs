@@ -1,0 +1,75 @@
+// Codex CLI(ChatGPT 계정 로그인)로 GPT 호출. API 키 불필요, 계정 사용량에서 차감.
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, TMP_DIR, TEMPLATE_DIR, loadConfig } from './paths.mjs';
+
+const CODEX_JS = join(ROOT, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+let seq = 0;
+
+function fill(tpl, vars) {
+  return tpl.replace(/\{\{(.+?)\}\}/g, (_, k) => vars[k] ?? '');
+}
+
+export function runCodex(prompt, schema, timeoutMs = 180000) {
+  const id = `${process.pid}-${Date.now()}-${seq++}`;
+  const out = join(TMP_DIR, `out-${id}.txt`);
+  const sp = join(TMP_DIR, `schema-${id}.json`);
+  const args = [CODEX_JS, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', out];
+  if (schema) {
+    writeFileSync(sp, JSON.stringify(schema));
+    args.push('--output-schema', sp);
+  }
+  args.push('-');
+  return new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, args, { cwd: TMP_DIR, stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    const timer = setTimeout(() => p.kill(), timeoutMs);
+    p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      let text = '';
+      try { text = readFileSync(out, 'utf8').trim(); } catch {}
+      for (const f of [out, sp]) { try { unlinkSync(f); } catch {} }
+      if (code !== 0 || !text) {
+        const lines = err.split('\n').filter((l) => /ERROR|error|login/i.test(l)).slice(-2).join(' | ');
+        const hint = /login|auth|401/i.test(err) ? ' (Codex 로그인이 필요합니다: 설치.bat의 로그인 단계를 다시 실행하세요)' : '';
+        return reject(new Error(`GPT 호출 실패${hint}: ${lines.slice(0, 300)}`));
+      }
+      resolve(text);
+    });
+    p.stdin.end(prompt, 'utf8');
+  });
+}
+
+const classifySchema = {
+  type: 'object',
+  properties: {
+    category: { type: 'string', enum: ['A', 'B', 'C'] },
+    fields: { type: 'array', items: { type: 'string' } },
+    reason: { type: 'string' },
+    summary: { type: 'string' },
+  },
+  required: ['category', 'fields', 'reason', 'summary'],
+  additionalProperties: false,
+};
+
+export async function classify(clientName, content) {
+  const tpl = readFileSync(join(TEMPLATE_DIR, '분류지시문.txt'), 'utf8');
+  const text = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content }), classifySchema);
+  return JSON.parse(text);
+}
+
+export async function draftInterimMessage(clientName, content) {
+  const cfg = loadConfig();
+  const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
+  const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
+  // 고정 문구는 GPT를 거치지 않고 파일 내용 그대로 붙임 (한 글자도 바뀌지 않게)
+  const fixed = readFileSync(join(TEMPLATE_DIR, '중간안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  return `${greeting.trim()}\n\n${fixed}`;
+}
+
+export function buildSpacePost(vars) {
+  const tpl = readFileSync(join(TEMPLATE_DIR, '스페이스등록양식.txt'), 'utf8').replace(/\r\n/g, '\n').replace(/\s+$/, '');
+  return fill(tpl, vars);
+}

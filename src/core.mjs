@@ -1,0 +1,254 @@
+// 수집 → 중복확인 → 분류 → 초안 생성, 그리고 승인 시 게시/발송
+import * as lawtalk from './lawtalk.mjs';
+import * as gchat from './gchat.mjs';
+import * as gpt from './gpt.mjs';
+import * as store from './store.mjs';
+import { loadConfig } from './paths.mjs';
+
+const CLOSED = new Set(['auto_closed', 'closed', 'blocked']);
+
+// ---------- 시간 표시 (한국시간) ----------
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+function kstParts(d) {
+  const k = new Date(d.getTime() + 9 * 3600 * 1000);
+  return { y: k.getUTCFullYear(), mo: k.getUTCMonth() + 1, da: k.getUTCDate(), h: k.getUTCHours(), mi: k.getUTCMinutes(), wd: WD[k.getUTCDay()] };
+}
+export function fmtKst(iso, withWeekday = false) {
+  const p = kstParts(new Date(iso));
+  const ampm = p.h < 12 ? '오전' : '오후';
+  const h12 = p.h % 12 === 0 ? 12 : p.h % 12;
+  const date = `${p.y}. ${p.mo}. ${p.da}.${withWeekday ? ` (${p.wd})` : ''}`;
+  return `${date} ${ampm} ${h12}:${String(p.mi).padStart(2, '0')}`;
+}
+export function deadlineIso(receivedIso) {
+  const cfg = loadConfig();
+  return new Date(new Date(receivedIso).getTime() + cfg.postWindowHours * 3600 * 1000).toISOString();
+}
+
+// ---------- 상태 ----------
+let scanning = false;
+let lastScan = null;
+let lastError = null;
+const progress = [];
+function note(msg) {
+  progress.push(`${new Date().toLocaleTimeString('ko-KR')} ${msg}`);
+  if (progress.length > 30) progress.shift();
+}
+
+export function snapshot() {
+  const cfg = loadConfig();
+  const st = store.load();
+  const items = Object.values(st.items).filter((i) => i.state !== 'existing');
+  // 대기 중인 B/C 문의에 접수 순서대로 순번 배정 제안
+  const pending = items
+    .filter((i) => i.state === 'ready' && i.category !== 'A' && !i.posted)
+    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+  pending.forEach((it, k) => {
+    it.suggestedLawyer = cfg.lawyers[(st.nextLawyerIndex + k) % cfg.lawyers.length].name;
+  });
+  items.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+  return {
+    scanning, lastScan, lastError, progress: progress.slice(-8),
+    nextLawyer: cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name,
+    lawyers: cfg.lawyers.map((l) => l.name),
+    items: items.map((i) => ({ ...i, receivedText: fmtKst(i.receivedAt), deadlineText: fmtKst(i.deadline, true) })),
+  };
+}
+
+// ---------- 수집 ----------
+export async function scan() {
+  if (scanning) return;
+  scanning = true;
+  lastError = null;
+  try {
+    note('로톡 문의 목록 확인 중');
+    const chats = await lawtalk.listChats();
+    const st = store.load();
+    const firstRun = Object.keys(st.items).length === 0;
+
+    // 이미 처리한 문의에 의뢰인 추가 메시지가 왔는지 표시
+    for (const c of chats) {
+      const it = st.items[c.id];
+      if (it && it.state === 'done' && c.lastMessage?.senderType === 'user' && it.doneAt && c.lastMessage.createdAt > it.doneAt) {
+        it.followup = { at: c.lastMessage.createdAt, preview: (c.lastMessage.content || '').slice(0, 80) };
+      }
+      // 승인 대기 중인데 로톡에서 직접 응대한 경우 알려줌
+      const handNote = '로톡에서 이미 변호사 메시지가 나갔습니다 (직접 응대된 것 같습니다)';
+      if (it && it.state === 'ready' && !it.messaged && c.lawyerMessageCount > 0 && !(it.dupNotes || []).includes(handNote)) {
+        it.dupNotes = [...(it.dupNotes || []), handNote];
+      }
+    }
+
+    const fresh = chats.filter((c) => !st.items[c.id] && !CLOSED.has(c.status));
+    let spaceNames = null;
+
+    for (const c of fresh) {
+      const name = c.client?.name || '(이름없음)';
+      // 이미 변호사 메시지가 있는 상담 = 프로그램 도입 전에 처리된 것으로 보고 건너뜀
+      if (c.lawyerMessageCount > 0) {
+        st.items[c.id] = { id: c.id, client: name, state: 'existing', receivedAt: c.createdAt };
+        continue;
+      }
+      note(`${name} 문의 읽는 중`);
+      const msgs = await lawtalk.getMessages(c.id);
+      const content = msgs.filter((m) => m.senderType === 'user' && !m.isDeleted && m.contentType === 'text').map((m) => m.content.trim()).join('\n\n');
+
+      // 중복 확인: 같은 이름의 다른 로톡 상담 / 스페이스에 이미 올라간 이름
+      const dupNotes = [];
+      const same = (await lawtalk.findByClientName(name)).filter((x) => x.id !== c.id);
+      if (same.length) dupNotes.push(`로톡에 같은 이름의 다른 상담 ${same.length}건 있음`);
+      if (Object.values(st.items).some((i) => i.client === name && i.id !== c.id && i.state === 'done')) dupNotes.push('이 프로그램에서 같은 이름을 처리한 기록 있음');
+      try {
+        if (!spaceNames) { note('스페이스 기존 글 확인 중'); spaceNames = await gchat.recentClientNames(); }
+        if (spaceNames.includes(name)) dupNotes.push('스페이스에 같은 이름의 글이 이미 있음');
+      } catch (e) {
+        dupNotes.push(`스페이스 확인 실패: ${e.message}`);
+      }
+
+      const item = {
+        id: c.id, client: name, content, receivedAt: c.createdAt, deadline: deadlineIso(c.createdAt),
+        state: 'new', dupNotes, posted: false, messaged: false,
+      };
+      st.items[c.id] = item;
+      store.save(st);
+
+      try {
+        note(`${name} 분류 중 (GPT)`);
+        const cls = await gpt.classify(name, content);
+        Object.assign(item, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
+        item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
+        if (cls.category !== 'A') {
+          note(`${name} 중간 안내 문구 작성 중 (GPT)`);
+          item.message = await gpt.draftInterimMessage(name, content);
+        }
+        item.state = 'ready';
+      } catch (e) {
+        item.state = 'error';
+        item.error = e.message;
+      }
+      store.save(st);
+    }
+    // 오래된 기록 정리(30일): 상태 파일이 커져 느려지지 않게. 처리기록.csv는 그대로 보존.
+    const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
+    for (const [k, v] of Object.entries(st.items)) {
+      if (['existing', 'done', 'skipped'].includes(v.state) && (v.doneAt || v.receivedAt) < cutoff) delete st.items[k];
+    }
+    store.save(st);
+    lastScan = new Date().toISOString();
+    const nNew = fresh.filter((c) => st.items[c.id].state !== 'existing').length;
+    note(firstRun ? `첫 확인 완료: 새 문의 ${nNew}건 (기존 처리분은 제외)` : `확인 완료: 새 문의 ${nNew}건`);
+  } catch (e) {
+    lastError = e.message;
+    note(`오류: ${e.message}`);
+  } finally {
+    scanning = false;
+  }
+}
+
+// ---------- 승인 처리 ----------
+// 실패하면 이유를 카드에 남기고(다시 승인 가능), 이미 끝난 단계는 다시 하지 않는다.
+let approving = 0;
+export const isBusy = () => scanning || approving > 0;
+
+export async function approve(id, opts) {
+  approving++;
+  try {
+    const r = await approveInner(id, opts);
+    const st = store.load();
+    if (st.items[id]) { delete st.items[id].error; store.save(st); }
+    return r;
+  } catch (e) {
+    const st = store.load();
+    if (st.items[id]) {
+      const done = [st.items[id].posted && '스페이스 등록 완료', st.items[id].messaged && '로톡 안내 완료'].filter(Boolean).join(', ');
+      st.items[id].error = `승인 진행 중 멈춤: ${e.message}${done ? ` (이미 끝난 단계: ${done})` : ''}`;
+      store.save(st);
+    }
+    throw e;
+  } finally {
+    approving--;
+  }
+}
+
+async function approveInner(id, { category, lawyer, post, message, doPost, doMessage }) {
+  const cfg = loadConfig();
+  const st = store.load();
+  const it = st.items[id];
+  if (!it) throw new Error('문의를 찾을 수 없습니다.');
+  it.category = category || it.category;
+  const result = [];
+
+  if (it.category === 'A') {
+    it.state = 'done';
+    it.doneAt = new Date().toISOString();
+    it.lawyer = '성지현 팀장(직접 답변)';
+    store.save(st);
+    store.log({ at: fmtKst(it.doneAt), client: it.client, category: 'A', fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: '-', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: it.reason });
+    return ['A유형: 팀장님 직접 답변 대상으로 기록했습니다.'];
+  }
+
+  const lw = cfg.lawyers.find((l) => l.name === lawyer);
+  if (!lw) throw new Error('배정 변호사를 선택해 주세요.');
+  if (post) it.post = post;
+  if (message) it.message = message;
+  it.lawyer = lw.name;
+  if (doMessage && !it.messaged && !it.message?.trim()) throw new Error('중간 안내 문구가 비어 있습니다. [문구 다시 쓰기]를 누르거나 직접 입력해 주세요.');
+
+  if (doPost && !it.posted) {
+    await gchat.postWithMention(lw.mention, it.post);
+    it.posted = new Date().toISOString();
+    // 순번대로 배정한 경우에만 다음 순번으로
+    if (cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name === lw.name) {
+      st.nextLawyerIndex = (st.nextLawyerIndex + 1) % cfg.lawyers.length;
+    }
+    store.save(st);
+    result.push(`스페이스에 ${lw.name} 변호사님 태그로 등록했습니다.`);
+  }
+  if (doMessage && !it.messaged) {
+    await lawtalk.sendMessage(id, it.message);
+    it.messaged = new Date().toISOString();
+    store.save(st);
+    result.push('로톡에 중간 안내 메시지를 보냈습니다.');
+  }
+  it.state = 'done';
+  it.doneAt = new Date().toISOString();
+  store.save(st);
+  store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: lw.name, posted: it.posted ? 'O' : 'X', messaged: it.messaged ? 'O' : 'X', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: (it.dupNotes || []).join('; ') });
+  return result.length ? result : ['게시·발송 없이 처리완료로 표시했습니다.'];
+}
+
+export function skip(id) {
+  const st = store.load();
+  const it = st.items[id];
+  if (!it) return;
+  it.state = 'skipped';
+  it.doneAt = new Date().toISOString();
+  store.save(st);
+  store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: '-', posted: 'X', messaged: 'X', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: '건너뜀' });
+}
+
+export function dismissFollowup(id) {
+  const st = store.load();
+  if (st.items[id]) delete st.items[id].followup;
+  store.save(st);
+}
+
+export async function regenerate(id) {
+  const st = store.load();
+  const it = st.items[id];
+  if (!it) throw new Error('문의를 찾을 수 없습니다.');
+  try {
+    if (it.state === 'error' || !it.category) {
+      const cls = await gpt.classify(it.client, it.content);
+      Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
+      it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
+    }
+    if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content);
+    it.state = 'ready';
+    delete it.error;
+  } catch (e) {
+    it.state = 'error';
+    it.error = e.message;
+  }
+  store.save(st);
+}

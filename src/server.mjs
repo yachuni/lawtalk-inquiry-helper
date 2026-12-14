@@ -1,0 +1,113 @@
+// 승인 화면 서버 (이 PC 안에서만 접속: http://127.0.0.1:3939)
+import http from 'node:http';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { ROOT, loadConfig } from './paths.mjs';
+import { ensureChrome, getPage } from './browser.mjs';
+import * as core from './core.mjs';
+import { checkForUpdate } from './update.mjs';
+
+const cfg = loadConfig();
+const appUrl = `http://127.0.0.1:${cfg.serverPort}/`;
+
+// 작업 표시줄 상태 아이콘 (이미 떠 있으면 tray.ps1이 알아서 종료)
+function startTray() {
+  const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', join(ROOT, 'src', 'tray.ps1'), '-Port', String(cfg.serverPort), '-Root', ROOT], { stdio: 'ignore', windowsHide: true });
+  // 주의: detached:true로 띄우면 콘솔 없는 PowerShell이 즉시 종료됨(아이콘 안 뜸)
+  p.unref();
+}
+async function focusApp() {
+  const app = await getPage(appUrl, { navigate: false });
+  await app.bringToFront();
+}
+const html = () => readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
+
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+}
+async function readBody(req) {
+  let s = '';
+  for await (const ch of req) s += ch;
+  return s ? JSON.parse(s) : {};
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    const m = url.pathname.match(/^\/api\/items\/([\w-]+)\/(\w+)$/);
+    if (req.method === 'GET' && url.pathname === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, core.snapshot());
+    if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/focus') { await focusApp(); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+      send(res, 200, { ok: true });
+      setTimeout(() => process.exit(0), 300);
+      return;
+    }
+    if (req.method === 'POST' && m) {
+      const [, id, action] = m;
+      const body = await readBody(req);
+      if (action === 'approve') return send(res, 200, { ok: true, messages: await core.approve(id, body) });
+      if (action === 'skip') { core.skip(id); return send(res, 200, { ok: true }); }
+      if (action === 'regen') { await core.regenerate(id); return send(res, 200, { ok: true }); }
+      if (action === 'followup') { core.dismissFollowup(id); return send(res, 200, { ok: true }); }
+      if (action === 'open') {
+        const p = await getPage(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
+        await p.goto(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
+        await p.bringToFront();
+        return send(res, 200, { ok: true });
+      }
+    }
+    send(res, 404, { error: 'not found' });
+  } catch (e) {
+    send(res, 500, { error: e.message });
+  }
+});
+
+// 이미 실행 중이면 새로 띄우지 않고 기존 승인 화면만 앞으로
+server.on('error', async (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.log('이미 실행 중입니다. 승인 화면을 엽니다.');
+    try { await fetch(appUrl + 'api/focus', { method: 'POST' }); } catch {}
+    startTray();
+    process.exit(0);
+  }
+  console.error(e);
+  process.exit(1);
+});
+
+server.listen(cfg.serverPort, '127.0.0.1', async () => {
+  console.log(`로톡 빠른문의 도우미 실행 중: ${appUrl}`);
+  startTray();
+  try {
+    await ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl]);
+    await focusApp();
+    core.scan();
+  } catch (e) {
+    console.error('크롬 시작 실패:', e.message);
+  }
+  if (cfg.autoScanMinutes > 0) {
+    setInterval(() => core.scan(), cfg.autoScanMinutes * 60 * 1000);
+    console.log(`${cfg.autoScanMinutes}분마다 새 문의를 자동 확인합니다.`);
+  }
+  // 30분마다 GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
+  setInterval(() => {
+    if (core.isBusy()) return;
+    const r = checkForUpdate();
+    if (r.updated) {
+      console.log(`업데이트 적용: ${r.message} → 재시작`);
+      restartSelf();
+    }
+  }, 30 * 60 * 1000);
+});
+
+function restartSelf() {
+  server.close();
+  // 새 프로그램은 포트가 비워진 뒤 뜨도록 잠시 기다렸다 실행 (상태 아이콘은 그대로 유지)
+  const bat = join(ROOT, '실행.bat');
+  const p = spawn('cmd.exe', ['/d', '/s', '/c', `"timeout /t 3 /nobreak >nul & "${bat}""`], { cwd: ROOT, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
+  p.unref();
+  setTimeout(() => process.exit(0), 500);
+}

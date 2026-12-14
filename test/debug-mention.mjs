@@ -1,0 +1,27 @@
+// 개발용: 멘션 선택 후 입력칸 HTML 확인. 전송하지 않고 지운다.
+import { getPage } from '../src/browser.mjs';
+import { loadConfig } from '../src/paths.mjs';
+const cfg = loadConfig();
+const page = await getPage(cfg.chatSpaceUrl, { navigate: false });
+const box = page.locator('div[role="textbox"][contenteditable="true"]').last();
+await box.waitFor({ state: 'visible', timeout: 20000 });
+await box.click();
+await page.keyboard.type('@', { delay: 100 });
+await page.waitForTimeout(800);
+for (const ch of '유현') await page.keyboard.type(ch, { delay: 150 });
+const opt = page.locator('li[role="option"]').filter({ hasText: '유현 변호사' }).first();
+await opt.waitFor({ state: 'visible', timeout: 8000 });
+await opt.click();
+await page.waitForTimeout(600);
+await page.keyboard.press('Shift+Enter');
+await page.keyboard.insertText('줄바꿈 시험');
+await page.waitForTimeout(300);
+console.log('HTML:', (await box.innerHTML()).slice(0, 700));
+console.log('TEXT:', JSON.stringify(await box.innerText()));
+await page.screenshot({ path: process.argv[2] || 'mention.png' });
+await box.click();
+await page.keyboard.press('Control+A');
+await page.keyboard.press('Delete');
+await page.keyboard.press('Escape');
+console.log('left:', JSON.stringify(await box.innerText()));
+process.exit(0);
