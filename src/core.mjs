@@ -132,7 +132,7 @@ export async function scan() {
 
       const item = {
         id: c.id, client: name, content, receivedAt: c.createdAt, deadline: deadlineIso(c.createdAt),
-        state: 'new', dupNotes, posted: false, messaged: false,
+        state: 'new', dupNotes, posted: false, messaged: false, weekend: isWeekendWindow(c.createdAt), autoEligible: true,
       };
       st.items[c.id] = item;
       store.save(st);
@@ -164,9 +164,12 @@ export async function scan() {
     store.save(st);
     lastScan = new Date().toISOString();
     const nNew = fresh.filter((c) => st.items[c.id].state !== 'existing').length;
-    if (nNew && notifier) {
-      const names = fresh.filter((c) => st.items[c.id].state !== 'existing').map((c) => st.items[c.id].client).join(', ');
-      try { notifier(`새 로톡 문의 ${nNew}건`, `${names}\n법승도우미 → 로톡 빠른문의 [화면 보기]에서 확인하세요.`); } catch {}
+    // 자동 진행: 중복 의심·오류가 없는 문의는 승인 없이 스페이스 등록·중간 안내까지
+    const auto = await autoProcess();
+    if (notifier && (nNew || auto.done.length)) {
+      const lines = [...auto.done, ...auto.held.map((h) => `확인 필요: ${h}`)];
+      const title = auto.held.length ? `로톡 문의: 확인이 필요한 문의 ${auto.held.length}건` : `새 로톡 문의 ${auto.done.length}건 자동 처리`;
+      try { notifier(title, lines.join('\n').slice(0, 250) || '법승도우미 → 로톡 빠른문의 [화면 보기]'); } catch {}
     }
     note(firstRun ? `첫 확인 완료: 새 문의 ${nNew}건 (기존 처리분은 제외)` : `확인 완료: 새 문의 ${nNew}건`);
   } catch (e) {
@@ -175,6 +178,47 @@ export async function scan() {
   } finally {
     scanning = false;
   }
+}
+
+// ---------- 자동 진행 ----------
+// config.autoApprove (기본 켜짐). 한 문의당 한 번만 시도하고, 실패하거나 확인이 필요하면 승인 화면에 남김.
+export function autoBlock(it) {
+  if ((it.dupNotes || []).length) return `중복 의심 (${it.dupNotes.join(' / ')})`;
+  if (!it.category) return '분류 안 됨';
+  if (it.weekend || it.category !== 'A') {
+    if (!it.message?.trim()) return '안내 문구 없음';
+    if (!it.weekend && !it.post?.trim()) return '스페이스 글 없음';
+  }
+  return null;
+}
+async function autoProcess() {
+  const cfg = loadConfig();
+  const res = { done: [], held: [] };
+  if (cfg.autoApprove === false) return res;
+  const ids = Object.values(store.load().items)
+    .filter((i) => i.state === 'ready' && i.autoEligible && !i.autoTried)
+    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+    .map((i) => i.id);
+  for (const id of ids) {
+    let st = store.load();
+    const it = st.items[id];
+    it.autoTried = new Date().toISOString();
+    const why = autoBlock(it);
+    if (why) { it.autoHeld = why; store.save(st); res.held.push(`${it.client} - ${why}`); note(`${it.client}: 자동 진행 안 함 (${why})`); continue; }
+    store.save(st);
+    const lawyer = cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name;
+    try {
+      note(`${it.client} 자동 진행 중`);
+      await approve(id, { category: it.category, lawyer, doPost: true, doMessage: true });
+      st = store.load();
+      st.items[id].auto = true;
+      store.save(st);
+      res.done.push(it.weekend ? `${it.client}: 주말 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (팀장님 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
+    } catch (e) {
+      res.held.push(`${it.client} - 자동 진행 실패: ${e.message}`);
+    }
+  }
+  return res;
 }
 
 // ---------- 승인 처리 ----------

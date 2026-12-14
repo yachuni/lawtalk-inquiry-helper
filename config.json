@@ -54,5 +54,6 @@
   "remindHoursBeforeDeadline": 6,
   "trackMinutes": 10,
   "trackDays": 7,
-  "weekendNotice": true
+  "weekendNotice": true,
+  "autoApprove": true
 }
