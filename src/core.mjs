@@ -26,6 +26,24 @@ export function deadlineIso(receivedIso) {
 }
 
 // ---------- 상태 ----------
+let notifier = null; // 법승도우미 연동 모드에서 새 문의 알림 팝업
+export function setNotifier(fn) { notifier = fn; }
+
+// 법승도우미 카드에 보여줄 요약
+export function hubStatus(version) {
+  const s = snapshot();
+  const pending = s.items.filter((i) => ['ready', 'error'].includes(i.state)).length;
+  const badges = [];
+  if (s.lastError) badges.push({ text: s.lastError.includes('로그인') ? s.lastError.split('.')[0] : '확인 중 오류가 있어요', cls: 'warn' });
+  badges.push(pending ? { text: `처리 대기 ${pending}건`, cls: 'warn' } : { text: '처리 대기 없음', cls: 'ok' });
+  if (s.lastScan) {
+    const k = new Date(new Date(s.lastScan).getTime() + 9 * 3600 * 1000);
+    badges.push({ text: `마지막 확인 ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}` });
+  }
+  badges.push({ text: `다음 순번 ${s.nextLawyer}` });
+  return { version, idle: !isBusy(), pending, badges };
+}
+
 let scanning = false;
 let lastScan = null;
 let lastError = null;
@@ -136,6 +154,10 @@ export async function scan() {
     store.save(st);
     lastScan = new Date().toISOString();
     const nNew = fresh.filter((c) => st.items[c.id].state !== 'existing').length;
+    if (nNew && notifier) {
+      const names = fresh.filter((c) => st.items[c.id].state !== 'existing').map((c) => st.items[c.id].client).join(', ');
+      try { notifier(`새 로톡 문의 ${nNew}건`, `${names}\n법승도우미 → 로톡 빠른문의 [화면 보기]에서 확인하세요.`); } catch {}
+    }
     note(firstRun ? `첫 확인 완료: 새 문의 ${nNew}건 (기존 처리분은 제외)` : `확인 완료: 새 문의 ${nNew}건`);
   } catch (e) {
     lastError = e.message;

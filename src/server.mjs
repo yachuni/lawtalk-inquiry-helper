@@ -10,9 +10,20 @@ import { checkForUpdate } from './update.mjs';
 
 const cfg = loadConfig();
 const appUrl = `http://127.0.0.1:${cfg.serverPort}/`;
+// --managed: 법승도우미가 켜고 지켜보는 모드. 자기 아이콘은 띄우지 않고(법승도우미 아이콘 사용),
+// 업데이트 뒤에는 코드 75로 끝나 법승도우미가 5초 뒤 다시 켜게 한다.
+const MANAGED = process.argv.includes('--managed');
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
 
-// 작업 표시줄 상태 아이콘 (이미 떠 있으면 tray.ps1이 알아서 종료)
+function notifyPopup(title, text) {
+  const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', join(ROOT, 'src', 'notify.ps1'), '-Title', title, '-Text', text], { stdio: 'ignore', windowsHide: true });
+  p.unref();
+}
+if (MANAGED) core.setNotifier(notifyPopup);
+
+// 작업 표시줄 상태 아이콘 (이미 떠 있으면 tray.ps1이 알아서 종료). 법승도우미 연동 모드에서는 안 띄움.
 function startTray() {
+  if (MANAGED) return;
   const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', join(ROOT, 'src', 'tray.ps1'), '-Port', String(cfg.serverPort), '-Root', ROOT], { stdio: 'ignore', windowsHide: true });
   // 주의: detached:true로 띄우면 콘솔 없는 PowerShell이 즉시 종료됨(아이콘 안 뜸)
   p.unref();
@@ -24,8 +35,10 @@ async function focusApp() {
 const html = () => readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
 
 function send(res, code, body, type = 'application/json; charset=utf-8') {
-  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  // Content-Length를 꼭 붙임: 법승도우미의 간단한 HTTP 읽기는 chunked 응답을 못 읽는다
+  const buf = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Length': buf.length, Connection: 'close' });
+  res.end(buf);
 }
 async function readBody(req) {
   let s = '';
@@ -40,8 +53,15 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, core.snapshot());
     if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
-    if (req.method === 'POST' && url.pathname === '/api/focus') { await focusApp(); return send(res, 200, { ok: true }); }
-    if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+    // 법승도우미용: 상태(카드 표시), 화면 보기, 끄기
+    if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, core.hubStatus(VERSION));
+    if (req.method === 'POST' && (url.pathname === '/api/focus' || url.pathname === '/api/show')) {
+      // 법승도우미는 2초만 기다리므로 먼저 답하고 화면은 그 뒤에 띄운다
+      send(res, 200, { ok: true });
+      ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl]).then(focusApp).catch((e) => console.error('화면 보기 실패:', e.message));
+      return;
+    }
+    if (req.method === 'POST' && (url.pathname === '/api/shutdown' || url.pathname === '/api/quit')) {
       send(res, 200, { ok: true });
       setTimeout(() => process.exit(0), 300);
       return;
@@ -83,7 +103,7 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
   startTray();
   try {
     await ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl]);
-    await focusApp();
+    if (!MANAGED) await focusApp();
     core.scan();
   } catch (e) {
     console.error('크롬 시작 실패:', e.message);
@@ -105,6 +125,11 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
 
 function restartSelf() {
   server.close();
+  if (MANAGED) {
+    // 법승도우미가 '저절로 멈춤'으로 보고 5초 뒤 새 버전으로 다시 켠다
+    setTimeout(() => process.exit(75), 500);
+    return;
+  }
   // 새 프로그램은 포트가 비워진 뒤 뜨도록 잠시 기다렸다 실행 (상태 아이콘은 그대로 유지)
   const bat = join(ROOT, '실행.bat');
   const p = spawn('cmd.exe', ['/d', '/s', '/c', `"timeout /t 3 /nobreak >nul & "${bat}""`], { cwd: ROOT, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true });
