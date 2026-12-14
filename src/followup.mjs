@@ -78,6 +78,7 @@ function judge(thread, cfg) {
 }
 
 // 주기적으로: 진행 중인 문의의 스레드를 차례로 읽어 단계 갱신
+export const isTracking = () => tracking;
 export async function trackAll() {
   if (tracking) return;
   tracking = true;

@@ -149,11 +149,11 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
     console.error('크롬 시작 실패:', e.message);
   }
   // 답변 진행 상황(스레드) 확인: 처음 1분 뒤, 그 뒤 trackMinutes 마다 (새 문의 확인 중이면 다음으로)
+  // 두 확인은 같은 구글챗 화면을 쓰므로 서로 겹치지 않게 (하나가 돌고 있으면 이번 차례는 건너뜀), 시작 시점도 30초 어긋나게
   const track = () => { if (!core.isBusy()) fu.trackAll().catch((e) => console.error('진행 확인 실패:', e.message)); };
-  setTimeout(track, 60 * 1000);
-  setInterval(track, (cfg.trackMinutes || 10) * 60 * 1000);
+  setTimeout(() => { track(); setInterval(track, (cfg.trackMinutes || 10) * 60 * 1000); }, 30 * 1000);
   if (cfg.autoScanMinutes > 0) {
-    setInterval(() => core.scan(), cfg.autoScanMinutes * 60 * 1000);
+    setInterval(() => { if (!fu.isTracking()) core.scan(); }, cfg.autoScanMinutes * 60 * 1000);
     console.log(`${cfg.autoScanMinutes}분마다 새 문의를 자동 확인합니다.`);
   }
   // 30분마다 GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
