@@ -84,6 +84,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, fullState());
     if (req.method === 'POST' && url.pathname === '/api/track') { fu.trackAll(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
+    if (req.method === 'POST' && url.pathname === '/api/settings') { core.saveSettings(await readBody(req)); return send(res, 200, { ok: true }); }
     // 법승도우미용: 상태(카드 표시), 화면 보기, 끄기
     if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, hubStatus());
     if (req.method === 'POST' && (url.pathname === '/api/focus' || url.pathname === '/api/show')) {

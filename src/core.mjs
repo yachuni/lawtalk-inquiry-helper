@@ -20,11 +20,35 @@ export function fmtKst(iso, withWeekday = false) {
   const date = `${p.y}. ${p.mo}. ${p.da}.${withWeekday ? ` (${p.wd})` : ''}`;
   return `${date} ${ampm} ${h12}:${String(p.mi).padStart(2, '0')}`;
 }
-// 주말 접수 시간대: 금 18:00 ~ 토 18:00 (한국시간). config.weekendNotice=false 면 끔
-export function isWeekendWindow(iso) {
-  if (loadConfig().weekendNotice === false) return false;
+// 주말·공휴일 접수 시간대 (한국시간). config.weekendNotice=false 면 끔
+//  - 주말: 금 18:00 ~ 토 18:00
+//  - 공휴일(승인 화면에서 날짜 입력): 공휴일 전날 18:00 ~ 공휴일 18:00
+export function offKind(iso) {
+  if (loadConfig().weekendNotice === false) return null;
   const p = kstParts(new Date(iso));
-  return (p.wd === '금' && p.h >= 18) || (p.wd === '토' && p.h < 18);
+  if ((p.wd === '금' && p.h >= 18) || (p.wd === '토' && p.h < 18)) return '주말';
+  const ymd = (q) => `${q.y}-${String(q.mo).padStart(2, '0')}-${String(q.da).padStart(2, '0')}`;
+  const hol = new Set(store.load().holidays || []);
+  const next = kstParts(new Date(new Date(iso).getTime() + 86400000));
+  if ((p.h < 18 && hol.has(ymd(p))) || (p.h >= 18 && hol.has(ymd(next)))) return '공휴일';
+  return null;
+}
+export const isWeekendWindow = (iso) => !!offKind(iso);
+// 안내만 보내는 시간대 다음부터 다음 평일 9시 전까지: 평소처럼 배정하되 '다음 평일에 답변' 안내
+//  - 토 18:00 ~ 월 09:00 → '월요일'
+//  - 공휴일 18:00 ~ 다음 평일 09:00 → '휴일 다음 평일'
+export function answerLater(iso) {
+  if (loadConfig().weekendNotice === false || offKind(iso)) return null;
+  const hol = new Set(store.load().holidays || []);
+  const ymd = (q) => `${q.y}-${String(q.mo).padStart(2, '0')}-${String(q.da).padStart(2, '0')}`;
+  const p = kstParts(new Date(iso));
+  const off = (q) => q.wd === '토' || q.wd === '일' || hol.has(ymd(q));
+  const prev = kstParts(new Date(new Date(iso).getTime() - 86400000));
+  const inOff = (off(p) && (p.h >= 18 || off(prev))) || (!off(p) && p.h < 9 && off(prev));
+  if (!inOff) return null;
+  let t = new Date(iso).getTime();
+  for (let k = 0; k < 14 && off(kstParts(new Date(t))); k++) t += 86400000;
+  return kstParts(new Date(t)).wd === '월' ? '월요일' : '휴일 다음 평일';
 }
 export function deadlineIso(receivedIso) {
   const cfg = loadConfig();
@@ -35,13 +59,54 @@ export function deadlineIso(receivedIso) {
 let notifier = null; // 법승도우미 연동 모드에서 새 문의 알림 팝업
 export function setNotifier(fn) { notifier = fn; }
 
+// 로그인 풀림·GPT 실패 같은 '사람이 손봐야 하는 문제'. 풀리면 자동으로 지워지고, 알림은 같은 문제당 1시간에 한 번
+const problems = {}; // key -> { text, since }
+const alerted = {};
+export function setProblem(key, text) {
+  if (!problems[key]) problems[key] = { text, since: new Date().toISOString() };
+  else problems[key].text = text;
+  if (notifier && (!alerted[key] || Date.now() - alerted[key] > 3600000)) {
+    alerted[key] = Date.now();
+    try { notifier('로톡 빠른문의: 확인이 필요해요', text); } catch {}
+  }
+}
+export function clearProblem(key) { delete problems[key]; delete alerted[key]; }
+export const listProblems = () => Object.values(problems).map((p) => p.text);
+const isLogin = (msg) => /로그인/.test(msg || '');
+function problemFrom(msg) {
+  if (/구글/.test(msg) && isLogin(msg)) return ['google', '구글 로그인이 풀렸어요. 전용 크롬에서 구글챗에 다시 로그인해 주세요. 로그인하면 밀린 문의는 자동으로 이어서 처리돼요.'];
+  if (/로톡/.test(msg) && isLogin(msg)) return ['lawtalk', '로톡 로그인이 풀렸어요. 전용 크롬에서 로톡 매니저에 다시 로그인해 주세요. 로그인하면 자동으로 이어서 처리돼요.'];
+  if (/GPT|Codex/i.test(msg)) return ['gpt', 'GPT(ChatGPT) 호출이 안 돼요. 사용량 한도이거나 로그인이 풀렸을 수 있어요. 15분마다 다시 시도해요.'];
+  return null;
+}
+export function noteFailure(msg) { const p = problemFrom(msg); if (p) setProblem(p[0], p[1]); return !!p; }
+
+// ---------- 순번 (빠진 변호사님은 건너뜀) ----------
+export function rotationOrder(cfg = loadConfig(), st = store.load()) {
+  const n = cfg.lawyers.length;
+  const off = new Set(st.absent || []);
+  const out = [];
+  for (let k = 0; k < n; k++) { const i = (st.nextLawyerIndex + k) % n; if (!off.has(cfg.lawyers[i].name)) out.push(i); }
+  return out;
+}
+// 승인 화면의 설정: 빠진 변호사님, 다음 순번, 공휴일
+export function saveSettings({ absent, nextLawyer, holidays }) {
+  const cfg = loadConfig();
+  const st = store.load();
+  if (Array.isArray(absent)) st.absent = absent.filter((n) => cfg.lawyers.some((l) => l.name === n));
+  if (nextLawyer) { const i = cfg.lawyers.findIndex((l) => l.name === nextLawyer); if (i >= 0) st.nextLawyerIndex = i; }
+  if (Array.isArray(holidays)) st.holidays = [...new Set(holidays.map((h) => String(h).trim()).filter((h) => /^\d{4}-\d{2}-\d{2}$/.test(h)))].sort();
+  store.save(st);
+}
+
 // 법승도우미 카드에 보여줄 요약
 export function hubStatus(version, extra = {}) {
   const s = snapshot();
   const newCount = s.items.filter((i) => ['ready', 'error'].includes(i.state)).length;
   const pending = newCount + (extra.todo || 0);
   const badges = [];
-  if (s.lastError) badges.push({ text: s.lastError.includes('로그인') ? s.lastError.split('.')[0] : '확인 중 오류가 있어요', cls: 'warn' });
+  for (const p of s.problems) badges.push({ text: p.split('.')[0], cls: 'warn' });
+  if (s.lastError && !s.problems.length) badges.push({ text: '확인 중 오류가 있어요', cls: 'warn' });
   badges.push(newCount ? { text: `새 문의 처리 대기 ${newCount}건`, cls: 'warn' } : { text: '새 문의 처리 대기 없음', cls: 'ok' });
   if (s.lastScan) {
     const k = new Date(new Date(s.lastScan).getTime() + 9 * 3600 * 1000);
@@ -68,14 +133,16 @@ export function snapshot() {
   const pending = items
     .filter((i) => i.state === 'ready' && i.category !== 'A' && !i.posted)
     .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
+  const order = rotationOrder(cfg, st);
   pending.forEach((it, k) => {
-    it.suggestedLawyer = cfg.lawyers[(st.nextLawyerIndex + k) % cfg.lawyers.length].name;
+    it.suggestedLawyer = order.length ? cfg.lawyers[order[k % order.length]].name : '';
   });
   items.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return {
     scanning, lastScan, lastError, progress: progress.slice(-8),
-    nextLawyer: cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name,
+    nextLawyer: order.length ? cfg.lawyers[order[0]].name : '(모두 빠짐)',
     lawyers: cfg.lawyers.map((l) => l.name),
+    absent: st.absent || [], holidays: st.holidays || [], problems: listProblems(),
     items: items.map((i) => ({ ...i, receivedText: fmtKst(i.receivedAt), deadlineText: fmtKst(i.deadline, true) })),
   };
 }
@@ -88,6 +155,7 @@ export async function scan() {
   try {
     note('로톡 문의 목록 확인 중');
     const chats = await lawtalk.listChats();
+    clearProblem('lawtalk');
     const st = store.load();
     const firstRun = Object.keys(st.items).length === 0;
 
@@ -123,16 +191,19 @@ export async function scan() {
       const same = (await lawtalk.findByClientName(name)).filter((x) => x.id !== c.id);
       if (same.length) dupNotes.push(`로톡에 같은 이름의 다른 상담 ${same.length}건 있음`);
       if (Object.values(st.items).some((i) => i.client === name && i.id !== c.id && i.state === 'done')) dupNotes.push('이 프로그램에서 같은 이름을 처리한 기록 있음');
+      let spaceCheckPending = false;
       try {
-        if (!spaceNames) { note('스페이스 기존 글 확인 중'); spaceNames = await gchat.recentClientNames(); }
+        if (!spaceNames) { note('스페이스 기존 글 확인 중'); spaceNames = await gchat.recentClientNames(); clearProblem('google'); }
         if (spaceNames.includes(name)) dupNotes.push('스페이스에 같은 이름의 글이 이미 있음');
       } catch (e) {
-        dupNotes.push(`스페이스 확인 실패: ${e.message}`);
+        // 로그인 풀림이면 '나중에 다시 확인'으로 두고, 로그인되면 자동 진행 때 다시 확인
+        if (noteFailure(e.message) && isLogin(e.message)) spaceCheckPending = true;
+        else dupNotes.push(`스페이스 확인 실패: ${e.message}`);
       }
 
       const item = {
         id: c.id, client: name, content, receivedAt: c.createdAt, deadline: deadlineIso(c.createdAt),
-        state: 'new', dupNotes, posted: false, messaged: false, weekend: isWeekendWindow(c.createdAt), autoEligible: true,
+        state: 'new', dupNotes, posted: false, messaged: false, weekend: isWeekendWindow(c.createdAt), offKind: offKind(c.createdAt), later: answerLater(c.createdAt), autoEligible: true, spaceCheckPending,
       };
       st.items[c.id] = item;
       store.save(st);
@@ -143,18 +214,31 @@ export async function scan() {
         Object.assign(item, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
         if (item.weekend) {
-          note(`${name} 주말 접수 → 주말 안내 문구 작성 중 (GPT)`);
-          item.message = await gpt.draftWeekendMessage(name, content);
+          note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
+          item.message = await gpt.draftWeekendMessage(name, content, item.offKind);
         } else if (cls.category !== 'A') {
           note(`${name} 중간 안내 문구 작성 중 (GPT)`);
-          item.message = await gpt.draftInterimMessage(name, content);
+          item.message = await gpt.draftInterimMessage(name, content, item.later);
         }
         item.state = 'ready';
+        clearProblem('gpt');
       } catch (e) {
         item.state = 'error';
         item.error = e.message;
+        item.gptTries = 1; item.gptTriedAt = new Date().toISOString();
+        noteFailure(e.message);
       }
       store.save(st);
+    }
+    // GPT 실패로 멈춘 문의는 15분마다 다시 시도 (최대 8번) → 되면 자동 진행으로
+    for (const it of Object.values(st.items)) {
+      if (it.state === 'error' && it.autoEligible && (it.gptTries || 0) < 8 && Date.now() - new Date(it.gptTriedAt || 0).getTime() > 15 * 60000) {
+        note(`${it.client} GPT 다시 시도`);
+        await regenerate(it.id);
+        const cur = store.load().items[it.id];
+        if (cur) { cur.gptTries = (it.gptTries || 0) + 1; cur.gptTriedAt = new Date().toISOString(); st.items[it.id] = cur; store.save(st); }
+        if (cur?.state === 'ready') clearProblem('gpt'); else if (cur?.error) noteFailure(cur.error);
+      }
     }
     // 오래된 기록 정리(30일): 상태 파일이 커져 느려지지 않게. 처리기록.csv는 그대로 보존.
     const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
@@ -166,7 +250,7 @@ export async function scan() {
     const nNew = fresh.filter((c) => st.items[c.id].state !== 'existing').length;
     // 자동 진행: 중복 의심·오류가 없는 문의는 승인 없이 스페이스 등록·중간 안내까지
     const auto = await autoProcess();
-    if (notifier && (nNew || auto.done.length)) {
+    if (notifier && (auto.done.length || auto.held.length)) {
       const lines = [...auto.done, ...auto.held.map((h) => `확인 필요: ${h}`)];
       const title = auto.held.length ? `로톡 문의: 확인이 필요한 문의 ${auto.held.length}건` : `새 로톡 문의 ${auto.done.length}건 자동 처리`;
       try { notifier(title, lines.join('\n').slice(0, 250) || '법승도우미 → 로톡 빠른문의 [화면 보기]'); } catch {}
@@ -174,6 +258,7 @@ export async function scan() {
     note(firstRun ? `첫 확인 완료: 새 문의 ${nNew}건 (기존 처리분은 제외)` : `확인 완료: 새 문의 ${nNew}건`);
   } catch (e) {
     lastError = e.message;
+    noteFailure(e.message);
     note(`오류: ${e.message}`);
   } finally {
     scanning = false;
@@ -182,9 +267,11 @@ export async function scan() {
 
 // ---------- 자동 진행 ----------
 // config.autoApprove (기본 켜짐). 한 문의당 한 번만 시도하고, 실패하거나 확인이 필요하면 승인 화면에 남김.
-export function autoBlock(it) {
+export function autoBlock(it, cfg = loadConfig()) {
   if ((it.dupNotes || []).length) return `중복 의심 (${it.dupNotes.join(' / ')})`;
   if (!it.category) return '분류 안 됨';
+  const minLeft = cfg.autoMinHoursLeft ?? 12;
+  if (!it.weekend && it.category !== 'A' && it.deadline && new Date(it.deadline).getTime() - Date.now() < minLeft * 3600000) return `게재 마감까지 ${minLeft}시간도 안 남음 (배정할지 직접 판단해 주세요)`;
   if (it.weekend || it.category !== 'A') {
     if (!it.message?.trim()) return '안내 문구 없음';
     if (!it.weekend && !it.post?.trim()) return '스페이스 글 없음';
@@ -199,23 +286,41 @@ async function autoProcess() {
     .filter((i) => i.state === 'ready' && i.autoEligible && !i.autoTried)
     .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
     .map((i) => i.id);
+  let spaceNames = null;
   for (const id of ids) {
     let st = store.load();
     const it = st.items[id];
+    // 로그인 풀림 때 못 한 스페이스 중복 확인부터 (아직 안 되면 다음 확인 때 다시)
+    if (it.spaceCheckPending) {
+      try { spaceNames ||= await gchat.recentClientNames(); clearProblem('google'); }
+      catch (e) { noteFailure(e.message); note(`${it.client}: 구글 로그인 기다리는 중`); continue; }
+      st = store.load();
+      const cur = st.items[id];
+      if (spaceNames.includes(cur.client)) cur.dupNotes = [...(cur.dupNotes || []), '스페이스에 같은 이름의 글이 이미 있음'];
+      delete cur.spaceCheckPending;
+      store.save(st);
+      Object.assign(it, cur);
+    }
+    const why = autoBlock(it, cfg);
+    if (why) { it.autoTried = new Date().toISOString(); it.autoHeld = why; store.save(st); res.held.push(`${it.client} - ${why}`); note(`${it.client}: 자동 진행 안 함 (${why})`); continue; }
+    const order = rotationOrder(cfg, st);
+    if (!order.length && !it.weekend && it.category !== 'A') { it.autoTried = new Date().toISOString(); it.autoHeld = '배정할 수 있는 변호사님이 없음 (모두 빠짐)'; store.save(st); res.held.push(`${it.client} - ${it.autoHeld}`); continue; }
     it.autoTried = new Date().toISOString();
-    const why = autoBlock(it);
-    if (why) { it.autoHeld = why; store.save(st); res.held.push(`${it.client} - ${why}`); note(`${it.client}: 자동 진행 안 함 (${why})`); continue; }
     store.save(st);
-    const lawyer = cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name;
+    const lawyer = order.length ? cfg.lawyers[order[0]].name : '';
     try {
       note(`${it.client} 자동 진행 중`);
       await approve(id, { category: it.category, lawyer, doPost: true, doMessage: true });
       st = store.load();
       st.items[id].auto = true;
       store.save(st);
-      res.done.push(it.weekend ? `${it.client}: 주말 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (팀장님 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
+      res.done.push(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (팀장님 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
     } catch (e) {
-      res.held.push(`${it.client} - 자동 진행 실패: ${e.message}`);
+      if (noteFailure(e.message) && isLogin(e.message)) {
+        // 로그인 풀림: 다시 로그인하면 다음 확인 때 남은 단계부터 자동으로 이어서
+        st = store.load(); delete st.items[id].autoTried; store.save(st);
+        note(`${it.client}: 로그인 기다리는 중 (로그인하면 이어서 진행)`);
+      } else res.held.push(`${it.client} - 자동 진행 실패: ${e.message}`);
     }
   }
   return res;
@@ -264,7 +369,7 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
     }
     it.state = 'done';
     it.doneAt = new Date().toISOString();
-    it.lawyer = '주말 접수 (안내만)';
+    it.lawyer = `${it.offKind || '주말'} 접수 (안내만)`;
     store.save(st);
     store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: '주말 접수 안내 발송' });
     return ['주말 접수 안내 메시지를 로톡에 보냈습니다. (스페이스 등록 없음)'];
@@ -290,9 +395,10 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   if (doPost && !it.posted) {
     await gchat.postWithMention(lw.mention, it.post);
     it.posted = new Date().toISOString();
-    // 순번대로 배정한 경우에만 다음 순번으로
-    if (cfg.lawyers[st.nextLawyerIndex % cfg.lawyers.length].name === lw.name) {
-      st.nextLawyerIndex = (st.nextLawyerIndex + 1) % cfg.lawyers.length;
+    // 순번대로 배정한 경우에만 다음 순번으로 (빠진 변호사님은 건너뛴 순번 기준)
+    const order = rotationOrder(cfg, st);
+    if (order.length && cfg.lawyers[order[0]].name === lw.name) {
+      st.nextLawyerIndex = (order[0] + 1) % cfg.lawyers.length;
     }
     store.save(st);
     result.push(`스페이스에 ${lw.name} 변호사님 태그로 등록했습니다.`);
@@ -337,8 +443,8 @@ export async function regenerate(id) {
       Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
     }
-    if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content);
-    else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content);
+    if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind);
+    else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content, it.later);
     it.state = 'ready';
     delete it.error;
   } catch (e) {

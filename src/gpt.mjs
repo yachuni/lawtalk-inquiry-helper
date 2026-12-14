@@ -61,20 +61,29 @@ export async function classify(clientName, content) {
 }
 
 // 주말 접수(금 18시~토 18시): 공감 인사 + 주말 안내 고정 문구 그대로
-export async function draftWeekendMessage(clientName, content) {
+export async function draftWeekendMessage(clientName, content, kind = '주말') {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
   const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
-  const fixed = readFileSync(join(TEMPLATE_DIR, '주말안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  const file = kind === '공휴일' ? '공휴일안내고정문구.txt' : '주말안내고정문구.txt';
+  const fixed = readFileSync(join(TEMPLATE_DIR, file), 'utf8').replace(/\r\n/g, '\n').trim();
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
-export async function draftInterimMessage(clientName, content) {
+// later: 토요일 18시 이후~월요일 9시 전(또는 공휴일 18시 이후) 접수 → 첫 문단을 '다음 평일에 답변' 안내로
+export async function draftInterimMessage(clientName, content, later = null) {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
   const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
   // 고정 문구는 GPT를 거치지 않고 파일 내용 그대로 붙임 (한 글자도 바뀌지 않게)
-  const fixed = readFileSync(join(TEMPLATE_DIR, '중간안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  let fixed = readFileSync(join(TEMPLATE_DIR, '중간안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  if (later) {
+    const line = readFileSync(join(TEMPLATE_DIR, '주말답변안내문구.txt'), 'utf8').trim()
+      .replace('{휴일}', later === '월요일' ? '주말' : '휴일').replace('{다음평일}', later);
+    const paras = fixed.split('\n\n');
+    paras[0] = line;
+    fixed = paras.join('\n\n');
+  }
   return `${greeting.trim()}\n\n${fixed}`;
 }
 

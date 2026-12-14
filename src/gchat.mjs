@@ -60,15 +60,25 @@ async function typeMention(page, box, mentionQuery) {
   await page.keyboard.type('@', { delay: 100 });
   await page.waitForTimeout(800);
   for (const ch of mentionQuery) await page.keyboard.type(ch, { delay: 150 });
-  const option = page.locator('li[role="option"]').filter({ hasText: mentionQuery }).filter({ hasText: /변호사|팀장|대리|과장|차장|실장|님/ }).first();
+  const esc = mentionQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exact = new RegExp(`(^|[^가-힣])${esc}([^가-힣]|$)`);
   const anyOption = page.locator('li[role="option"]').filter({ hasText: mentionQuery }).first();
+  const exactOpts = page.locator('li[role="option"]').filter({ hasText: exact });
   try {
     await anyOption.waitFor({ state: 'visible', timeout: 10000 });
-    await ((await option.count()) ? option : anyOption).click();
+    await page.waitForTimeout(700); // 목록이 다 뜰 때까지
   } catch {
     await clearBox(page, box);
     throw new Error(`구글챗 자동완성에서 "${mentionQuery}"님을 찾지 못해 멈췄습니다. (config.json의 mention 값 확인)`);
   }
+  const n = await exactOpts.count();
+  if (n === 0) {
+    await clearBox(page, box);
+    throw new Error(`구글챗 자동완성에 이름이 정확히 "${mentionQuery}"인 분이 없어 멈췄습니다. (비슷한 이름만 있음)`);
+  }
+  // 같은 이름이 여럿이면 직함(변호사 등)이 붙은 쪽
+  const titled = exactOpts.filter({ hasText: /변호사|팀장|대리|과장|차장|실장|대표/ });
+  await ((n > 1 && (await titled.count()) === 1) ? titled : exactOpts).first().click();
   await page.waitForTimeout(500);
   if ((await box.locator('[data-member-id^="user/"]').count()) === 0) {
     await clearBox(page, box);

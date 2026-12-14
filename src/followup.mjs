@@ -70,7 +70,8 @@ function judge(thread, cfg) {
   if (ai < 0) return { stage: 'waitAnswer' };
   const after = msgs.slice(ai + 1);
   const words = cfg.approvalWords || ['게재'];
-  const approved = after.some((m) => m.name.includes(rv) && m.text.length < 150 && words.some((w) => m.text.includes(w)));
+  const notOk = /수정|보완|고쳐|고치|다시|변경|빼고|빼주|추가해|확인해|보류|말고|않|안 ?되|지 ?마|말아/;
+  const approved = after.some((m) => m.name.includes(rv) && m.text.length < 150 && words.some((w) => m.text.includes(w)) && !notOk.test(m.text));
   const reviewReq = after.some((m) => (m.uid === teamUid && (m.mentions.some((x) => x.includes(rv)) || /검토/.test(m.text))) || m.name.includes(rv));
   const thanked = approved && after.some((m, k) => m.uid === teamUid && k > after.findIndex((x) => x.name.includes(rv)));
   return { stage: approved ? 'approved' : reviewReq ? 'reviewing' : 'answered', answer: msgs[ai].text, answerBy: msgs[ai].name, thanked };

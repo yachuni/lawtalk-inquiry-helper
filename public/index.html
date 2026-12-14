@@ -57,6 +57,14 @@
 </header>
 <main>
   <div class="status" id="status">불러오는 중…</div>
+  <div id="problems"></div>
+  <details class="card" id="settingsBox"><summary><b>순번·휴무 설정</b> <span class="muted" id="setSummary"></span></summary>
+    <div style="margin-top:12px"><b>변호사님 순번</b> <span class="muted">— 휴가·출장 중인 분은 [빠짐]으로 두면 자동으로 건너뛰어요. 이름을 누르면 그분이 다음 순번이 돼요.</span></div>
+    <div id="lawyerRow" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
+    <div style="margin-top:16px"><b>공휴일</b> <span class="muted">— 공휴일 전날 오후 6시 ~ 공휴일 오후 6시 접수 문의는 스페이스에 올리지 않고 공휴일 안내만 보내요.</span></div>
+    <div style="margin-top:8px"><input type="date" id="holInput"> <button onclick="addHoliday()">추가</button></div>
+    <div id="holRow" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
+  </details>
   <div id="followups"></div>
   <h2>처리 대기</h2>
   <div id="pending"></div>
@@ -118,8 +126,8 @@ function pendingCard(it) {
   const body = it.state === 'new'
     ? `<div class="muted" style="margin-top:10px">GPT가 분류·문구 작성 중입니다…</div>`
     : it.weekend
-      ? `<div class="warn">🌙 <b>주말 접수</b> (금 오후 6시 ~ 토 오후 6시) → 구글챗 등록·변호사 배정 없이 <b>주말 안내 메시지만</b> 로톡에 보냅니다.</div>
-         <div style="margin-top:10px"><label class="t">로톡 주말 안내 메시지</label>
+      ? `<div class="warn">🌙 <b>${it.offKind || '주말'} 접수</b> (${it.offKind === '공휴일' ? '공휴일 전날 오후 6시 ~ 공휴일 오후 6시' : '금 오후 6시 ~ 토 오후 6시'}) → 구글챗 등록·변호사 배정 없이 <b>${it.offKind || '주말'} 안내 메시지만</b> 로톡에 보냅니다.</div>
+         <div style="margin-top:10px"><label class="t">로톡 ${it.offKind || '주말'} 안내 메시지</label>
            <textarea data-k="message" ${it.messaged ? 'disabled' : ''}>${esc(it.message)}</textarea></div>
          <div class="actions"><span class="sp"></span>
          <button onclick="openChat('${it.id}')">로톡에서 보기</button>
@@ -153,7 +161,7 @@ function pendingCard(it) {
   return `<div class="card" data-id="${it.id}" onfocusin="editing.add('${it.id}')">
     <div class="row"><span class="name">${esc(it.client)}</span>
       ${it.category ? `<span class="badge ${it.category}">${catLabel(it.category)}</span>` : ''}
-      ${it.weekend ? '<span class="badge" style="background:#475569">주말 접수</span>' : ''}
+      ${it.weekend ? `<span class="badge" style="background:#475569">${it.offKind || '주말'} 접수</span>` : ''}
       <span class="muted">${esc((it.fields || []).join(' · '))}</span>
       <span class="sp" style="flex:1"></span>
       <span class="muted">접수 ${esc(it.receivedText)} · 게재 마감 <b>${esc(it.deadlineText)}</b></span></div>
@@ -166,7 +174,7 @@ function pendingCard(it) {
 
 function doneCard(it) {
   const fin = it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
-  const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? '주말 접수 · 안내 메시지 ' + (it.messaged ? '✔' : '✘') : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
+  const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? `${it.offKind || '주말'} 접수 · 안내 메시지 ` + (it.messaged ? '✔' : '✘') : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>${it.auto ? ' <span class="muted">(자동)</span>' : ''}
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
     <span class="muted">${res}</span><span style="flex:1"></span><span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
@@ -233,7 +241,28 @@ function keepRender(el, list, cardFn, emptyText) {
   for (const [id, c] of Object.entries(keep)) { const ph = el.querySelector(`[data-keep="${id}"]`); if (ph) ph.replaceWith(c); }
 }
 
+function renderSettings() {
+  const off = new Set(S.absent);
+  document.getElementById('setSummary').textContent = `다음 순번 ${S.nextLawyer}` + (S.absent.length ? ` · 빠짐: ${S.absent.join(', ')}` : '') + (S.holidays.length ? ` · 공휴일 ${S.holidays.length}일` : '');
+  document.getElementById('lawyerRow').innerHTML = S.lawyers.map((n) => {
+    const isNext = n === S.nextLawyer, isOff = off.has(n);
+    return `<span style="border:1px solid var(--line);border-radius:8px;padding:6px 8px;${isOff ? 'opacity:.55;' : ''}${isNext ? 'border-color:#2563eb;background:#eff6ff;' : ''}">
+      <button style="border:none;background:none;font-weight:${isNext ? 700 : 400}" ${isOff ? 'disabled' : ''} onclick="setNext('${n}')" title="다음 순번으로">${isNext ? '▶ ' : ''}${esc(n)}</button>
+      <button style="padding:2px 8px;font-size:12px" onclick="toggleAbsent('${n}')">${isOff ? '빠짐 → 다시 넣기' : '빼기'}</button></span>`;
+  }).join('');
+  const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  document.getElementById('holRow').innerHTML = S.holidays.filter((h) => h >= today).map((h) =>
+    `<span class="muted" style="border:1px solid var(--line);border-radius:8px;padding:4px 8px">${h} <button style="padding:0 6px;font-size:12px" onclick="removeHoliday('${h}')">✕</button></span>`).join('') || '<span class="muted">입력된 공휴일이 없어요.</span>';
+  document.getElementById('problems').innerHTML = (S.problems || []).map((p) => `<div class="err" style="margin-bottom:10px">⚠ ${esc(p)}</div>`).join('');
+}
+async function saveSet(body) { try { await api('/api/settings', body); await refresh(); } catch (e) { alert(e.message); } }
+function toggleAbsent(n) { const a = new Set(S.absent); a.has(n) ? a.delete(n) : a.add(n); saveSet({ absent: [...a] }); }
+function setNext(n) { saveSet({ nextLawyer: n }); }
+function addHoliday() { const v = document.getElementById('holInput').value; if (!v) return; saveSet({ holidays: [...S.holidays, v] }); document.getElementById('holInput').value = ''; }
+function removeHoliday(h) { saveSet({ holidays: S.holidays.filter((x) => x !== h) }); }
+
 function render() {
+  renderSettings();
   const meta = `다음 순번: ${S.nextLawyer} 변호사` + (S.lastScan ? ` · 마지막 확인 ${new Date(S.lastScan).toLocaleTimeString('ko-KR')}` : '');
   document.getElementById('meta').textContent = meta;
   document.getElementById('scanBtn').disabled = S.scanning;
