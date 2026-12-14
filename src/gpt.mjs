@@ -60,6 +60,15 @@ export async function classify(clientName, content) {
   return JSON.parse(text);
 }
 
+// 주말 접수(금 18시~토 18시): 공감 인사 + 주말 안내 고정 문구 그대로
+export async function draftWeekendMessage(clientName, content) {
+  const cfg = loadConfig();
+  const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
+  const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
+  const fixed = readFileSync(join(TEMPLATE_DIR, '주말안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  return `${greeting.trim()}\n\n${fixed}`;
+}
+
 export async function draftInterimMessage(clientName, content) {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');

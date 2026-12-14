@@ -116,6 +116,15 @@ function pendingCard(it) {
   const partial = it.posted && !it.messaged ? `<div class="warn">스페이스 등록은 완료됨 · 로톡 중간 안내만 남았습니다.</div>` : '';
   const body = it.state === 'new'
     ? `<div class="muted" style="margin-top:10px">GPT가 분류·문구 작성 중입니다…</div>`
+    : it.weekend
+      ? `<div class="warn">🌙 <b>주말 접수</b> (금 오후 6시 ~ 토 오후 6시) → 구글챗 등록·변호사 배정 없이 <b>주말 안내 메시지만</b> 로톡에 보냅니다.</div>
+         <div style="margin-top:10px"><label class="t">로톡 주말 안내 메시지</label>
+           <textarea data-k="message" ${it.messaged ? 'disabled' : ''}>${esc(it.message)}</textarea></div>
+         <div class="actions"><span class="sp"></span>
+         <button onclick="openChat('${it.id}')">로톡에서 보기</button>
+         <button onclick="regen('${it.id}')">문구 다시 쓰기</button>
+         <button onclick="skip('${it.id}')">건너뛰기</button>
+         <button class="primary" onclick="approve('${it.id}')">승인 후 진행</button></div>`
     : isA
       ? `<div class="warn" style="background:#f5f3ff;border-color:#ddd6fe;color:var(--a)">회생·파산만 있는 문의 → <b>성지현 팀장님 직접 답변</b> 대상입니다. 스페이스 등록·중간 안내 없음.</div>
          <div class="actions"><span class="muted">분류 <select data-k="category">${catSel}</select></span><span class="sp"></span>
@@ -143,6 +152,7 @@ function pendingCard(it) {
   return `<div class="card" data-id="${it.id}" onfocusin="editing.add('${it.id}')">
     <div class="row"><span class="name">${esc(it.client)}</span>
       ${it.category ? `<span class="badge ${it.category}">${catLabel(it.category)}</span>` : ''}
+      ${it.weekend ? '<span class="badge" style="background:#475569">주말 접수</span>' : ''}
       <span class="muted">${esc((it.fields || []).join(' · '))}</span>
       <span class="sp" style="flex:1"></span>
       <span class="muted">접수 ${esc(it.receivedText)} · 게재 마감 <b>${esc(it.deadlineText)}</b></span></div>
@@ -155,7 +165,7 @@ function pendingCard(it) {
 
 function doneCard(it) {
   const fin = it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
-  const res = (it.state === 'skipped' ? '건너뜀' : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
+  const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? '주말 접수 · 안내 메시지 ' + (it.messaged ? '✔' : '✘') : it.category === 'A' ? '팀장님 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
     <span class="muted">${res}</span><span style="flex:1"></span><span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
@@ -262,7 +272,9 @@ async function approve(id) {
   const d = read(id);
   const card = document.querySelector(`.card[data-id="${id}"]`);
   let what = [];
-  if (d.category === 'A') what = ['팀장님 직접 답변 대상으로 기록'];
+  const item = S.items.find((i) => i.id === id);
+  if (item && item.weekend) what = ['로톡에 주말 안내 메시지 발송 (스페이스 등록 없음)'];
+  else if (d.category === 'A') what = ['팀장님 직접 답변 대상으로 기록'];
   else {
     if (d.doPost) what.push(`구글챗 스페이스에 "${d.lawyer} 변호사" 태그로 등록`);
     if (d.doMessage) what.push('로톡에 중간 안내 메시지 발송');

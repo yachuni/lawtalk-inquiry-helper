@@ -20,6 +20,12 @@ export function fmtKst(iso, withWeekday = false) {
   const date = `${p.y}. ${p.mo}. ${p.da}.${withWeekday ? ` (${p.wd})` : ''}`;
   return `${date} ${ampm} ${h12}:${String(p.mi).padStart(2, '0')}`;
 }
+// 주말 접수 시간대: 금 18:00 ~ 토 18:00 (한국시간). config.weekendNotice=false 면 끔
+export function isWeekendWindow(iso) {
+  if (loadConfig().weekendNotice === false) return false;
+  const p = kstParts(new Date(iso));
+  return (p.wd === '금' && p.h >= 18) || (p.wd === '토' && p.h < 18);
+}
 export function deadlineIso(receivedIso) {
   const cfg = loadConfig();
   return new Date(new Date(receivedIso).getTime() + cfg.postWindowHours * 3600 * 1000).toISOString();
@@ -136,7 +142,10 @@ export async function scan() {
         const cls = await gpt.classify(name, content);
         Object.assign(item, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
-        if (cls.category !== 'A') {
+        if (item.weekend) {
+          note(`${name} 주말 접수 → 주말 안내 문구 작성 중 (GPT)`);
+          item.message = await gpt.draftWeekendMessage(name, content);
+        } else if (cls.category !== 'A') {
           note(`${name} 중간 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftInterimMessage(name, content);
         }
@@ -200,6 +209,22 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   if (!it) throw new Error('문의를 찾을 수 없습니다.');
   it.category = category || it.category;
   const result = [];
+
+  // 주말 접수: 스페이스 등록·배정 없이 주말 안내 메시지만
+  if (it.weekend) {
+    if (message) it.message = message;
+    if (!it.messaged) {
+      if (!it.message?.trim()) throw new Error('주말 안내 문구가 비어 있습니다. [문구 다시 쓰기]를 누르거나 직접 입력해 주세요.');
+      await lawtalk.sendMessage(id, it.message);
+      it.messaged = new Date().toISOString();
+    }
+    it.state = 'done';
+    it.doneAt = new Date().toISOString();
+    it.lawyer = '주말 접수 (안내만)';
+    store.save(st);
+    store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: '주말 접수 안내 발송' });
+    return ['주말 접수 안내 메시지를 로톡에 보냈습니다. (스페이스 등록 없음)'];
+  }
 
   if (it.category === 'A') {
     it.state = 'done';
@@ -268,7 +293,8 @@ export async function regenerate(id) {
       Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
     }
-    if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content);
+    if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content);
+    else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content);
     it.state = 'ready';
     delete it.error;
   } catch (e) {

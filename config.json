@@ -53,5 +53,6 @@
   "doneEmoji": "2026-03-27-161241",
   "remindHoursBeforeDeadline": 6,
   "trackMinutes": 10,
-  "trackDays": 7
+  "trackDays": 7,
+  "weekendNotice": true
 }
