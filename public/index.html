@@ -69,6 +69,7 @@
   <div id="followups"></div>
   <h2>처리 대기</h2>
   <div id="pending"></div>
+  <div id="reviewWait"></div>
   <h2>답변 진행 <span class="muted" style="font-weight:normal">— 변호사님 답변 → 대표님 검토 → 로톡 게재 → 마무리 (<span id="trackMeta"></span>) <button onclick="trackNow()" id="trackBtn" style="padding:3px 10px;font-size:12px">지금 확인</button></span></h2>
   <div id="tracks"></div>
   <details class="card" id="eventsBox" open><summary><b>활동 기록</b> <span class="muted">— 프로그램이 한 일 (최근 24시간)</span></summary><div id="events" style="margin-top:10px"></div></details>
@@ -294,8 +295,38 @@ function renderHealth() {
   }).join('') || '<div class="muted">아직 기록이 없어요.</div>';
 }
 
+// 대표님 검토 대기 모아 보기 + 개인 메시지 문구 복사
+function reviewMsg() {
+  const list = S.reviewWait || [];
+  return `대표님, 로톡 빠른문의 답변 검토 부탁드립니다.\n\n` + list.map((r, k) =>
+    `${k + 1}. ${r.client} (${r.lawyer} 변호사) – 게재 마감 ${r.deadlineText}\n${r.link}`).join('\n\n') + `\n\n감사합니다.`;
+}
+function renderReviewWait() {
+  const box = document.getElementById('reviewWait');
+  const list = S.reviewWait || [];
+  if (!list.length) { box.innerHTML = ''; return; }
+  if (box.contains(document.activeElement)) return; // 문구 고치는 중이면 그대로
+  const left = (d) => { const h = (new Date(d) - Date.now()) / 3600e3; return h < 0 ? '<b style="color:#dc2626">마감 지남</b>' : h < 12 ? `<b style="color:#dc2626">${Math.floor(h)}시간 남음</b>` : `${Math.floor(h)}시간 남음`; };
+  box.innerHTML = `<h2>${esc(S.reviewerName)} 대표님 검토 대기 ${list.length}건 <span class="muted" style="font-weight:normal">— 검토가 늦어지면 아래 문구를 복사해 대표님께 개인 메시지로 보내 주세요</span></h2>
+    <div class="card">
+      ${list.map((r, k) => `<div style="display:flex;gap:10px;align-items:center;padding:4px 0;border-bottom:1px solid var(--line)">
+        <b>${k + 1}. ${esc(r.client)}</b><span class="muted">${esc(r.lawyer)} 변호사 · 게재 마감 ${esc(r.deadlineText)} · ${left(r.deadline)}</span><span style="flex:1"></span>
+        <a href="${esc(r.link)}" target="_blank">스레드 바로가기</a></div>`).join('')}
+      <div style="margin-top:10px"><label class="t">대표님께 보낼 문구 (고쳐서 써도 돼요)</label>
+        <textarea id="reviewMsgText" style="min-height:140px">${esc(reviewMsg())}</textarea></div>
+      <div style="margin-top:8px"><button class="primary" onclick="copyReviewMsg()">문구 복사</button> <span class="muted" id="copyDone"></span></div>
+    </div>`;
+}
+async function copyReviewMsg() {
+  const ta = document.getElementById('reviewMsgText');
+  try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); }
+  document.getElementById('copyDone').textContent = '복사했어요. 카톡이나 구글챗 대표님 개인 메시지 창에 붙여 넣기(Ctrl+V) 하세요.';
+  ta.blur();
+}
+
 function render() {
   renderSettings();
+  renderReviewWait();
   renderHealth();
   const meta = `다음 순번: ${S.nextLawyer} 변호사` + (S.lastScan ? ` · 마지막 확인 ${new Date(S.lastScan).toLocaleTimeString('ko-KR')}` : '');
   document.getElementById('meta').textContent = meta;

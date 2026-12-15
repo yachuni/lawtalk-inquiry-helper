@@ -49,6 +49,14 @@ function fullState() {
       reviewer: cfg.reviewer.name,
     };
   }
+  // 대표님 검토 대기 (개인 메시지로 다시 부탁드릴 때): 마감 급한 순, 스레드 바로가기 링크
+  const spaceId = new URL(cfg.chatSpaceUrl).pathname.split('/').pop();
+  s.reviewWait = s.items
+    .filter((i) => i.track && !i.track.dismissed && i.track.stage === 'reviewing')
+    .sort((a, b) => (a.deadline || '').localeCompare(b.deadline || ''))
+    .map((i) => ({ id: i.id, client: i.client, lawyer: i.lawyer, deadline: i.deadline, deadlineText: i.deadlineText, requestedAt: i.track.reviewRequested,
+      link: i.track.topicId ? `https://chat.google.com/room/${spaceId}/${i.track.topicId}` : cfg.chatSpaceUrl }));
+  s.reviewerName = cfg.reviewer.name;
   s.tracking = fu.isBusy();
   s.lastTrack = fu.lastTrackAt();
   return s;
