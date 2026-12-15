@@ -41,6 +41,10 @@ export function splitAnswer(text) {
   let t = (text || '').replace(/\r\n/g, '\n').replace(/답변\s*초안/g, '답변').trim();
   // 구글챗이 "1. 질문" 을 목록으로 바꾸며 번호를 지움 → "2." 가 있으면 "1." 을 되살림
   t = t.replace(/^(\[[^\]\n]*\]\s*\n+)?(질문(?: 정리)?)[ \t]*$/m, (all, pre, h) => (/^\s*2\.\s/m.test(t) ? `${pre || ''}1. ${h}` : all));
+  // 직원에게 하는 머리말("@성지현 팀장 @정보현 대리 답변 드립니다" 등)은 의뢰인에게 보내지 않음
+  const first = t.match(/^\s*1[.)]\s*\S/m);
+  if (first && first.index > 0 && first.index < 300) t = t.slice(first.index).trim();
+  else while (/^[^\n]*@[^\n]*(\n|$)/.test(t) && t.split('\n')[0].length < 120) t = t.replace(/^[^\n]*(\n|$)/, '').trim();
   const m = t.match(/^\s*5\.\s*답변/m);
   let parts = m && m.index > 0 ? [t.slice(0, m.index), t.slice(m.index)] : [t];
   const out = [];
@@ -202,6 +206,17 @@ async function autoPublish(id, cfg) {
     notify('로톡에 답변을 게재했어요', `${it.client} (${it.lawyer} 변호사님 답변) · 마무리 메시지·완료 스티커까지`);
   } catch (e) {
     const st = store.load(); const tt = st.items[id].track;
+    // 답변·마무리·감사 인사는 끝났고 완료 스티커만 안 될 때: 스티커는 표시일 뿐이라 2번 실패하면 그냥 끝냄 (팀장님께 요청 안 함)
+    if (tt.answerPosted && tt.closingSent && tt.thanked && !tt.reacted && (tt.autoPublishFails || 0) >= 1 && !/로그인/.test(e.message)) {
+      tt.reactionSkipped = new Date().toISOString();
+      tt.stage = 'finished'; tt.finishedAt = tt.reactionSkipped;
+      delete tt.error;
+      store.save(st);
+      logEvent(`${it.client}: 로톡 답변 게재·마무리 완료 (완료 스티커만 못 달았어요 — 필요하면 스페이스 글에 직접 달아 주세요)`, 'ok');
+      store.log({ at: fmtKst(tt.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: it.posted ? 'O' : '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `답변 게재 완료 (${tt.answerBy || ''}, 스티커 생략)` });
+      return;
+    }
+    if (/로그인/.test(e.message)) { store.save(st); noteFailure(e.message); return; } // 로그인 풀림은 횟수에 안 셈 (로그인하면 이어서)
     tt.autoPublishFails = (tt.autoPublishFails || 0) + 1;
     tt.error = `로톡 자동 게재 실패 (${tt.autoPublishFails}/3): ${e.message}`;
     store.save(st);
@@ -230,6 +245,7 @@ async function autoReview(id, cfg) {
   } catch (e) {
     const st = store.load();
     const tt = st.items[id].track;
+    if (/로그인/.test(e.message)) { noteFailure(e.message); return; }
     tt.autoReviewFails = (tt.autoReviewFails || 0) + 1;
     tt.error = `대표님 검토 요청 자동 진행 실패 (${tt.autoReviewFails}/3): ${e.message}`;
     store.save(st);
