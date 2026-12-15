@@ -283,7 +283,7 @@ async function autoProcess() {
   const res = { done: [], held: [] };
   if (cfg.autoApprove === false) return res;
   const ids = Object.values(store.load().items)
-    .filter((i) => i.state === 'ready' && i.autoEligible && !i.autoTried)
+    .filter((i) => i.state === 'ready' && i.autoEligible && !i.autoTried && !(i.autoRetryAt && i.autoRetryAt > new Date().toISOString()))
     .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
     .map((i) => i.id);
   let spaceNames = null;
@@ -320,7 +320,21 @@ async function autoProcess() {
         // 로그인 풀림: 다시 로그인하면 다음 확인 때 남은 단계부터 자동으로 이어서
         st = store.load(); delete st.items[id].autoTried; store.save(st);
         note(`${it.client}: 로그인 기다리는 중 (로그인하면 이어서 진행)`);
-      } else res.held.push(`${it.client} - 자동 진행 실패: ${e.message}`);
+      } else {
+        // 일시적인 실패(화면이 늦게 뜸 등)는 3분 뒤 다시, 모두 3번까지. 그래도 안 되면 승인 대기로
+        st = store.load();
+        const cur = st.items[id];
+        cur.autoFails = (cur.autoFails || 0) + 1;
+        if (cur.autoFails < 3) {
+          delete cur.autoTried;
+          cur.autoRetryAt = new Date(Date.now() + 3 * 60000).toISOString();
+          note(`${it.client}: 자동 진행 실패 → 3분 뒤 다시 시도 (${cur.autoFails}/3)`);
+        } else {
+          cur.autoHeld = `자동 진행 3번 실패: ${e.message}`;
+          res.held.push(`${it.client} - 자동 진행 3번 실패: ${e.message}`);
+        }
+        store.save(st);
+      }
     }
   }
   return res;

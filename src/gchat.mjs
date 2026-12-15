@@ -14,8 +14,13 @@ async function spacePage() {
   if (!page.url().includes(new URL(cfg.chatSpaceUrl).pathname) || threadOpen) {
     await page.goto(cfg.chatSpaceUrl, { waitUntil: 'domcontentloaded' });
   }
+  // 구글이 가끔 '본인 확인(confirmidentifier, passive)' 화면을 잠깐 거쳐 저절로 돌아옴 → 최대 45초 기다린 뒤에도 그대로면 로그인 필요
   if (page.url().includes('accounts.google.com')) {
-    throw new Error('구글 로그인이 필요합니다. 전용 크롬 창에서 성지현 팀장님 계정으로 로그인해 주세요.');
+    await page.waitForURL((u) => !String(u).includes('accounts.google.com'), { timeout: 45000 }).catch(() => {});
+    if (page.url().includes('accounts.google.com')) {
+      throw new Error('구글 로그인이 필요합니다. 전용 크롬 창에서 구글 계정으로 다시 로그인해 주세요.');
+    }
+    await page.waitForTimeout(2000);
   }
   const box = page.locator('div[role="textbox"][contenteditable="true"]').last();
   await box.waitFor({ state: 'visible', timeout: 30000 });
@@ -57,6 +62,17 @@ export function postWithMention(mentionQuery, body) {
 
 // "@" 후 이름을 천천히 입력해야 자동완성 목록이 뜸 → "이름 변호사" 항목 선택
 async function typeMention(page, box, mentionQuery) {
+  // 자동완성이 늦게 뜰 때가 있어 한 번 더 시도
+  for (let attempt = 1; ; attempt++) {
+    try { return await typeMentionOnce(page, box, mentionQuery, attempt === 1 ? 10000 : 20000); }
+    catch (e) {
+      if (attempt >= 2 || /정확히/.test(e.message)) throw e;
+      await page.waitForTimeout(3000);
+      await box.click();
+    }
+  }
+}
+async function typeMentionOnce(page, box, mentionQuery, waitMs) {
   await page.keyboard.type('@', { delay: 100 });
   await page.waitForTimeout(800);
   for (const ch of mentionQuery) await page.keyboard.type(ch, { delay: 150 });
@@ -65,7 +81,7 @@ async function typeMention(page, box, mentionQuery) {
   const anyOption = page.locator('li[role="option"]').filter({ hasText: mentionQuery }).first();
   const exactOpts = page.locator('li[role="option"]').filter({ hasText: exact });
   try {
-    await anyOption.waitFor({ state: 'visible', timeout: 10000 });
+    await anyOption.waitFor({ state: 'visible', timeout: waitMs });
     await page.waitForTimeout(700); // 목록이 다 뜰 때까지
   } catch {
     await clearBox(page, box);
