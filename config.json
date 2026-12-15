@@ -56,5 +56,6 @@
   "trackDays": 7,
   "weekendNotice": true,
   "autoApprove": true,
-  "autoReview": true
+  "autoReview": true,
+  "autoPublish": true
 }

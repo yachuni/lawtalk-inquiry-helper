@@ -155,6 +155,49 @@ async function trackOneInner(id) {
   store.save(st);
   if (t.stage === 'approved') await prepareClosing(id);
   if (t.stage === 'answered') await autoReview(id, cfg);
+  if (t.stage === 'approved' || (t.stage === 'posted' && t.autoPublishStarted)) await autoPublish(id, cfg);
+}
+
+// 대표님 게재 승인 → 로톡에 답변 게재 + 마무리 메시지 + 스레드 감사 인사 + 완료 스티커 (config.autoPublish, 기본 켜짐)
+// B/C만 (A는 GPT 초안이라 팀장님이 확인 후 직접). 실패하면 다음 확인 때 남은 단계부터 다시 (3번까지)
+async function autoPublish(id, cfg) {
+  if (cfg.autoPublish === false) return;
+  let it = store.load().items[id];
+  const t = it?.track;
+  if (!t || it.category === 'A' || t.stage === 'finished' || (t.autoPublishFails || 0) >= 3) return;
+  const hold = (why) => {
+    const st = store.load(); const tt = st.items[id].track;
+    if (tt.autoPublishHeld === why) return;
+    tt.autoPublishHeld = why; store.save(st);
+    logEvent(`${it.client}: 로톡 자동 게재 멈춤 — ${why} → [답변 진행] 카드에서 확인 후 [승인 후 진행]`, 'warn');
+    notify('로톡 자동 게재를 멈췄어요', `${it.client}: ${why}`);
+  };
+  if (!t.answerPosted && it.deadline && new Date(it.deadline).getTime() < Date.now()) return hold('게재 마감 시간이 지났어요');
+  if (!t.parts?.length) return hold('게재할 답변을 읽지 못했어요');
+  if (!t.closing?.trim()) return; // 마무리 문구(GPT) 준비 중 → 다음 확인 때
+  if (!t.autoPublishStarted && !t.answerPosted && !t.partsSent) {
+    // 팀장님이 로톡에서 직접 답변을 이미 올렸으면 두 번 올리지 않게: 중간 안내 뒤에 우리 쪽 메시지가 더 있으면 멈춤
+    const msgs = await lawtalk.getMessages(id);
+    const ours = msgs.filter((m) => m.senderType === 'lawyer' && m.content?.trim());
+    const interim = (it.message || '').trim().slice(0, 20);
+    const extra = ours.filter((m) => !(interim && m.content.trim().startsWith(interim)));
+    if (extra.length) return hold('로톡에 이미 다른 답변 메시지가 있어요 (직접 올리셨다면 [목록에서 빼기])');
+  }
+  if (!t.autoPublishStarted) {
+    const st = store.load(); st.items[id].track.autoPublishStarted = new Date().toISOString(); store.save(st);
+    logEvent(`${it.client}: 대표님 게재 승인 확인 → 로톡에 답변 게재 시작`, 'info');
+  }
+  try {
+    await finish(id, { doAnswer: true, doClosing: true, doThanks: true, doReaction: true });
+    it = store.load().items[id];
+    notify('로톡에 답변을 게재했어요', `${it.client} (${it.lawyer} 변호사님 답변) · 마무리 메시지·완료 스티커까지`);
+  } catch (e) {
+    const st = store.load(); const tt = st.items[id].track;
+    tt.autoPublishFails = (tt.autoPublishFails || 0) + 1;
+    tt.error = `로톡 자동 게재 실패 (${tt.autoPublishFails}/3): ${e.message}`;
+    store.save(st);
+    if (!noteFailure(e.message)) logEvent(`${it.client}: 로톡 자동 게재 실패 (${tt.autoPublishFails}/3) — ${tt.autoPublishFails < 3 ? '다음 확인 때 남은 단계부터 다시' : '[답변 진행] 카드에서 확인 후 [승인 후 진행]'}`, 'warn');
+  }
 }
 
 // 변호사님 답변이 올라오면 대표님께 검토 요청을 자동으로 (config.autoReview, 기본 켜짐)
@@ -162,7 +205,7 @@ async function trackOneInner(id) {
 const STAGE_MSG = {
   answered: (it) => `${it.lawyer} 변호사님 답변 도착 → 1분 뒤 대표님께 검토 요청을 자동으로 올립니다`,
   reviewing: () => '대표님 검토 중 (대표님 답장을 기다립니다)',
-  approved: () => '대표님 게재 승인 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요',
+  approved: (it) => it.category === 'A' ? '게재 준비됨 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요' : (loadConfig().autoPublish === false ? '대표님 게재 승인 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요' : '대표님 게재 승인 → 마무리 문구를 만든 뒤 로톡에 자동으로 게재합니다'),
   finished: () => '마무리 완료',
 };
 async function autoReview(id, cfg) {
