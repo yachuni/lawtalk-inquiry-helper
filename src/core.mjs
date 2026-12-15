@@ -58,6 +58,7 @@ export function deadlineIso(receivedIso) {
 // ---------- 상태 ----------
 let notifier = null; // 법승도우미 연동 모드에서 새 문의 알림 팝업
 export function setNotifier(fn) { notifier = fn; }
+export function notify(title, body) { if (notifier) try { notifier(title, body); } catch {} }
 
 // 로그인 풀림·GPT 실패 같은 '사람이 손봐야 하는 문제'. 풀리면 자동으로 지워지고, 알림은 같은 문제당 1시간에 한 번
 const problems = {}; // key -> { text, since }

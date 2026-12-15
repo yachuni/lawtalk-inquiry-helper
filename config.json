@@ -55,5 +55,6 @@
   "trackMinutes": 2,
   "trackDays": 7,
   "weekendNotice": true,
-  "autoApprove": true
+  "autoApprove": true,
+  "autoReview": true
 }

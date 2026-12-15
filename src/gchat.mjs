@@ -6,6 +6,30 @@ import { withLock } from './lock.mjs';
 const THREAD_VIEW = '[data-topic-id][data-is-detailed-thread-view="true"][data-is-main-view]';
 const TOPICS = '[data-topic-id][data-is-main-view="true"]:not([data-is-detailed-thread-view="true"])';
 
+// 구글챗이 주소는 그대로 두고 '로그아웃되었습니다. 다시 로그인해 주세요.' 창을 띄우는 경우
+const LOGOUT_TEXT = /로그아웃되었습니다|다시 로그인해 주세요|signed out|sign in again/i;
+async function loggedOutDialog(page) {
+  try {
+    const d = page.locator('[data-dynamite-dialog-container], [role="dialog"], [role="alertdialog"]').filter({ hasText: LOGOUT_TEXT });
+    return (await d.count()) > 0 && (await d.first().isVisible());
+  } catch { return false; }
+}
+const LOGIN_ERROR = '구글 로그인이 필요합니다. 전용 크롬 창에서 구글 계정으로 다시 로그인해 주세요.';
+// 오류 문구를 짧고 알아보기 쉽게 (긴 기술 로그 제거), 로그아웃 창이 원인이면 로그인 안내로
+const shortMsg = (m) => String(m || '').replace(/\u001b\[[0-9;]*m/g, '').split(/Call log:|=+ logs =+/)[0].replace(/\s+/g, ' ').trim().slice(0, 160);
+function gop(fn) {
+  return withLock('gchat', async () => {
+    try { return await fn(); } catch (e) {
+      if (e.message === LOGIN_ERROR) throw e;
+      let page = null;
+      try { page = await getPage(loadConfig().chatSpaceUrl, { navigate: false }); } catch {}
+      if (page && (page.url().includes('accounts.google.com') || await loggedOutDialog(page))) throw new Error(LOGIN_ERROR);
+      const m = shortMsg(e.message);
+      throw new Error(/Timeout|timeout/.test(m) ? `구글챗 화면이 제때 응답하지 않아 멈췄습니다. 다음 확인 때 다시 시도합니다. (${m.slice(0, 80)})` : m);
+    }
+  });
+}
+
 async function spacePage() {
   const cfg = loadConfig();
   const page = await getPage(cfg.chatSpaceUrl, { navigate: false });
@@ -18,9 +42,16 @@ async function spacePage() {
   if (page.url().includes('accounts.google.com')) {
     await page.waitForURL((u) => !String(u).includes('accounts.google.com'), { timeout: 45000 }).catch(() => {});
     if (page.url().includes('accounts.google.com')) {
-      throw new Error('구글 로그인이 필요합니다. 전용 크롬 창에서 구글 계정으로 다시 로그인해 주세요.');
+      throw new Error(LOGIN_ERROR);
     }
     await page.waitForTimeout(2000);
+  }
+  // 로그아웃 창이 떠 있으면 한 번 새로 불러 봄 (구글이 저절로 다시 로그인시키는 경우) → 그래도 있으면 로그인 필요
+  if (await loggedOutDialog(page)) {
+    await page.goto(cfg.chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL((u) => !String(u).includes('accounts.google.com'), { timeout: 45000 }).catch(() => {});
+    await page.waitForTimeout(3000);
+    if (page.url().includes('accounts.google.com') || await loggedOutDialog(page)) throw new Error(LOGIN_ERROR);
   }
   const box = page.locator('div[role="textbox"][contenteditable="true"]').last();
   await box.waitFor({ state: 'visible', timeout: 30000 });
@@ -36,7 +67,7 @@ async function clearBox(page, box) {
 
 // 스페이스에 최근 올라온 글 중 "의뢰인 : 이름" 목록
 export function recentClientNames() {
-  return withLock('gchat', async () => {
+  return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1500);
     const text = await page.locator('main, [role="main"]').first().innerText().catch(() => page.locator('body').innerText());
@@ -48,7 +79,7 @@ export function recentClientNames() {
 
 // @멘션을 넣어 글 게시. body는 멘션 줄을 뺀 본문.
 export function postWithMention(mentionQuery, body) {
-  return withLock('gchat', async () => {
+  return gop(async () => {
     const { page, box } = await spacePage();
     const before = (await box.innerText()).trim();
     if (before) throw new Error('구글챗 입력칸에 이미 쓰던 글이 있어 멈췄습니다. 입력칸을 비운 뒤 다시 승인해 주세요.');
@@ -193,7 +224,7 @@ function mergeRows(rows) {
 
 // 글의 스레드를 읽어 [원글, 답장...] 과 완료 스티커 여부를 돌려줌 (읽기만 함)
 export function readThread(ref, doneEmoji) {
-  return withLock('gchat', async () => {
+  return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
     const topic = await findTopic(page, ref);
@@ -213,7 +244,7 @@ export function readThread(ref, doneEmoji) {
 
 // 스레드에 답장 (승인 후에만 호출). mention 이 있으면 맨 앞에 태그.
 export function replyInThread(ref, { mention, text }) {
-  return withLock('gchat', async () => {
+  return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
     const topic = await findTopic(page, ref);
@@ -235,7 +266,7 @@ export function replyInThread(ref, { mention, text }) {
 
 // 원글에 완료 스티커(반응) 달기. 이미 있으면 그대로 둠.
 export function addReaction(ref, emojiName) {
-  return withLock('gchat', async () => {
+  return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
     const topic = await findTopic(page, ref);

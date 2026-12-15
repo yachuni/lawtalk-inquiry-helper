@@ -6,7 +6,7 @@ import * as gchat from './gchat.mjs';
 import * as gpt from './gpt.mjs';
 import * as store from './store.mjs';
 import { loadConfig } from './paths.mjs';
-import { fmtKst } from './core.mjs';
+import { fmtKst, noteFailure, clearProblem, notify } from './core.mjs';
 
 const MAX_PART = 1900; // 로톡 입력칸 2000자 제한보다 조금 작게
 export const PART_SEP = '======== (여기서 나눠 보냄) ========';
@@ -87,12 +87,14 @@ export async function trackAll() {
     const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
     for (const id of ids) {
       try { await trackOne(id); } catch (e) {
+        const login = noteFailure(e.message) && /로그인/.test(e.message);
         const st = store.load();
         if (st.items[id]) {
           const t0 = st.items[id].track || {};
           st.items[id].track = { stage: st.items[id].category === 'A' ? 'drafting' : 'waitAnswer', ...t0, error: `진행 확인 실패: ${e.message}${/찾지 못했/.test(e.message) ? ' (글이 지워졌다면 [목록에서 빼기]를 눌러 주세요)' : ''}` };
           store.save(st);
         }
+        if (login) break; // 로그인 풀림: 나머지도 다 실패하니 이번 차례는 그만 (로그인하면 다음 확인 때 이어서)
       }
     }
     lastTrack = new Date().toISOString();
@@ -130,14 +132,16 @@ async function trackOneInner(id) {
 
   // B/C: 스레드 읽기
   const thread = await gchat.readThread({ topicId: tr.topicId, client: it.client }, cfg.doneEmoji);
+  clearProblem('google');
   st = store.load(); it = st.items[id]; const t = it.track;
+  delete t.error;
   t.topicId = thread.topicId;
   t.lastCheck = new Date().toISOString();
   if (thread.reacted) t.reacted ||= t.lastCheck;
   const j = judge(thread, cfg);
   if (j.answer && !t.answerPosted) {
     // 답변이 바뀌었으면(수정본) 게재 문구도 새로
-    if (t.answer !== j.answer) { t.answer = j.answer; t.parts = splitAnswer(j.answer); delete t.partsEdited; }
+    if (t.answer !== j.answer) { t.answer = j.answer; t.parts = splitAnswer(j.answer); delete t.partsEdited; t.answerSeenAt = t.lastCheck; }
     t.answerBy = j.answerBy;
   }
   if (j.thanked) t.thanked ||= t.lastCheck;
@@ -146,6 +150,28 @@ async function trackOneInner(id) {
   if (t.reacted && t.stage !== 'finished' && !t.answerPosted) t.stage = 'finished'; // 팀장님이 직접 다 끝낸 경우
   store.save(st);
   if (t.stage === 'approved') await prepareClosing(id);
+  if (t.stage === 'answered') await autoReview(id, cfg);
+}
+
+// 변호사님 답변이 올라오면 대표님께 검토 요청을 자동으로 (config.autoReview, 기본 켜짐)
+// 답변을 여러 번 나눠 올리실 수 있어, 답변이 4분 동안 그대로일 때 요청. 실패하면 다음 확인 때 다시 (3번까지)
+async function autoReview(id, cfg) {
+  if (cfg.autoReview === false) return;
+  const it = store.load().items[id];
+  const t = it?.track;
+  if (!t || t.reviewRequested || (t.autoReviewFails || 0) >= 3) return;
+  if (t.answerSeenAt && Date.now() - new Date(t.answerSeenAt).getTime() < 4 * 60000) return;
+  try {
+    await requestReview(id, {});
+    notify('대표님 검토 요청을 올렸어요', `${it.client} (${it.lawyer} 변호사님 답변)`);
+  } catch (e) {
+    const st = store.load();
+    const tt = st.items[id].track;
+    tt.autoReviewFails = (tt.autoReviewFails || 0) + 1;
+    tt.error = `대표님 검토 요청 자동 진행 실패 (${tt.autoReviewFails}/3): ${e.message}`;
+    store.save(st);
+    noteFailure(e.message);
+  }
 }
 
 // 게재 승인 뒤 마무리 메시지 초안 (한 번만)
