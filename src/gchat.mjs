@@ -265,8 +265,7 @@ export function replyInThread(ref, { mention, text }) {
 }
 
 // 원글에 완료 스티커(반응) 달기. 이미 있으면 그대로 둠.
-// 처음 스페이스에 올린 글(변호사님 순번 태그 글)에 완료 스티커.
-// 1) 스페이스 목록에서 글에 마우스를 올려 [반응 추가]  2) 안 되면 스레드를 열어 맨 위 원글에서 같은 방법
+// 처음 스페이스에 올린 글(변호사님 순번 태그 글)에 완료 스티커: 스페이스 글 목록에서 글에 마우스를 올려 [반응 추가]
 export function addReaction(ref, emojiName) {
   return gop(async () => {
     const { page } = await spacePage();
@@ -274,14 +273,7 @@ export function addReaction(ref, emojiName) {
     let topic = await findTopic(page, ref);
     const hasOn = async (t) => (await t.locator('[aria-label]').evaluateAll((els, e) => els.some((x) => (x.getAttribute('aria-label') || '').includes(e) && /반응/.test(x.getAttribute('aria-label'))), emojiName));
     if (await hasOn(topic)) return 'already';
-    let picked = await reactOn(page, topic.locator('div[role="group"][data-id]').first(), emojiName);
-    if (!picked) {
-      await openThread(page, topic);
-      picked = await reactOn(page, page.locator(THREAD_VIEW).first().locator('div[role="group"][data-id]').first(), emojiName);
-      await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
-      await page.locator(TOPICS).first().waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
-      await page.waitForTimeout(1500);
-    }
+    const picked = await reactOn(page, topic.locator('div[role="group"][data-id]').first(), emojiName);
     if (!picked) throw new Error('완료 스티커 창을 열지 못했습니다.');
     await page.waitForTimeout(2000);
     topic = await findTopic(page, ref);
@@ -295,7 +287,8 @@ async function reactOn(page, root, emojiName) {
   const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
   for (let attempt = 1; attempt <= 3; attempt++) {
     await page.keyboard.press('Escape').catch(() => {});
-    await root.evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+    // 글 윗부분이 화면 위쪽에 오게 (글이 길면 가운데 맞춤 때 윗부분이 화면 밖으로 나가 아래 글의 버튼을 누르게 됨)
+    await root.evaluate((el) => { el.scrollIntoView({ block: 'start' }); let p = el.parentElement; while (p && p.scrollHeight <= p.clientHeight) p = p.parentElement; if (p) p.scrollTop -= 120; }).catch(() => {});
     await page.waitForTimeout(800);
     const bb = await root.boundingBox().catch(() => null);
     if (!bb) return false;
@@ -303,8 +296,9 @@ async function reactOn(page, root, emojiName) {
     await page.waitForTimeout(300);
     await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.min(20, bb.height / 2));
     await page.waitForTimeout(1000 + attempt * 500);
+    // 이 글 안(윗변 조금 위 ~ 아랫변)에 있는 [반응 추가]만, 그중 글 윗부분(도구 막대)에 가까운 것
     const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
-    const p = pos.sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
+    const p = pos.filter((u) => u.y >= bb.y - 30 && u.y <= bb.y + bb.height).sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
     if (!p) continue;
     await page.mouse.click(p.x, p.y);
     if (!(await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false))) continue;

@@ -94,8 +94,6 @@ export async function trackAll() {
       firstTrack = false;
       const st = store.load();
       for (const it of Object.values(st.items)) if (it.track && !it.track.reviewRequested) delete it.track.autoReviewFails;
-      // v1.7.2 에서 스티커를 건너뛴 글도 다시 달아 보기
-      for (const it of Object.values(st.items)) { const t = it.track; if (t?.reactionSkipped && !t.reacted && !t.stickerPending && !t.stickerGaveUp) { t.stickerPending = t.reactionSkipped; delete t.reactionSkipped; } }
       store.save(st);
     }
     const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
@@ -112,7 +110,6 @@ export async function trackAll() {
         if (login) break; // 로그인 풀림: 나머지도 다 실패하니 이번 차례는 그만 (로그인하면 다음 확인 때 이어서)
       }
     }
-    await retryStickers(cfg);
     lastTrack = new Date().toISOString();
   } finally {
     tracking = false;
@@ -211,11 +208,11 @@ async function autoPublish(id, cfg) {
     const st = store.load(); const tt = st.items[id].track;
     // 답변·마무리·감사 인사는 끝났고 완료 스티커만 안 될 때: 스티커는 표시일 뿐이라 2번 실패하면 그냥 끝냄 (팀장님께 요청 안 함)
     if (tt.answerPosted && tt.closingSent && tt.thanked && !tt.reacted && (tt.autoPublishFails || 0) >= 1 && !/로그인/.test(e.message)) {
-      tt.stickerPending = new Date().toISOString(); tt.stickerTriedAt = tt.stickerPending;
-      tt.stage = 'finished'; tt.finishedAt = tt.stickerPending;
+      tt.reactionSkipped = new Date().toISOString();
+      tt.stage = 'finished'; tt.finishedAt = tt.reactionSkipped;
       delete tt.error;
       store.save(st);
-      logEvent(`${it.client}: 로톡 답변 게재·마무리 완료 (완료 스티커는 10분마다 다시 달아 볼게요)`, 'ok');
+      logEvent(`${it.client}: 로톡 답변 게재·마무리 완료 (완료 스티커는 달지 못했어요)`, 'ok');
       store.log({ at: fmtKst(tt.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: it.posted ? 'O' : '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `답변 게재 완료 (${tt.answerBy || ''}, 스티커 생략)` });
       return;
     }
@@ -229,32 +226,6 @@ async function autoPublish(id, cfg) {
 
 // 변호사님 답변이 올라오면 대표님께 검토 요청을 자동으로 (config.autoReview, 기본 켜짐)
 // 답변을 여러 번 나눠 올리실 수 있어, 답변이 1분(reviewWaitMinutes) 동안 그대로일 때 요청. 실패하면 다음 확인 때 다시 (3번까지)
-// 마무리는 끝났는데 완료 스티커만 못 단 글: 10분마다 다시, 24시간까지
-async function retryStickers(cfg) {
-  const now = Date.now();
-  for (const it of Object.values(store.load().items)) {
-    const t = it.track;
-    if (!t?.stickerPending || t.reacted || now - new Date(t.stickerTriedAt || 0).getTime() < 10 * 60000) continue;
-    let st = store.load(); let tt = st.items[it.id].track;
-    if (now - new Date(t.stickerPending).getTime() > 86400000) {
-      delete tt.stickerPending; tt.stickerGaveUp = new Date().toISOString(); store.save(st);
-      logEvent(`${it.client}: 완료 스티커를 하루 동안 못 달았어요 → 스페이스 글에 직접 달아 주세요`, 'warn');
-      notify('완료 스티커를 직접 달아 주세요', `${it.client} 스페이스 글`);
-      continue;
-    }
-    tt.stickerTriedAt = new Date().toISOString(); store.save(st);
-    setDoing(`${it.client} 완료 스티커 다는 중`);
-    try {
-      await gchat.addReaction({ topicId: t.topicId, client: it.client }, cfg.doneEmoji);
-      st = store.load(); tt = st.items[it.id].track;
-      tt.reacted = new Date().toISOString(); delete tt.stickerPending; store.save(st);
-      logEvent(`${it.client}: 스페이스 글에 완료 스티커 달았어요`, 'ok');
-    } catch (e) {
-      if (noteFailure(e.message) && /로그인/.test(e.message)) return;
-    }
-  }
-}
-
 const STAGE_MSG = {
   answered: (it) => `${it.lawyer} 변호사님 답변 도착 → 대표님께 검토 요청을 자동으로 올립니다`,
   reviewing: () => '대표님 검토 중 (대표님 답장을 기다립니다)',
