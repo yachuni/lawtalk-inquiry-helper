@@ -265,40 +265,54 @@ export function replyInThread(ref, { mention, text }) {
 }
 
 // 원글에 완료 스티커(반응) 달기. 이미 있으면 그대로 둠.
+// 처음 스페이스에 올린 글(변호사님 순번 태그 글)에 완료 스티커.
+// 1) 스페이스 목록에서 글에 마우스를 올려 [반응 추가]  2) 안 되면 스레드를 열어 맨 위 원글에서 같은 방법
 export function addReaction(ref, emojiName) {
   return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
-    const topic = await findTopic(page, ref);
-    const has = async () => (await topic.locator('[aria-label]').evaluateAll((els, e) => els.some((x) => (x.getAttribute('aria-label') || '').includes(e) && /반응/.test(x.getAttribute('aria-label'))), emojiName));
-    if (await has()) return 'already';
-    // 원글에 마우스를 올리면 뜨는 도구 막대의 [반응 추가]를 실제 마우스로 누름.
-    // 화면 크기·스크롤에 따라 도구 막대가 늦게 뜨거나 다른 글 것을 누를 수 있어 최대 3번 (매번 글을 화면 가운데로)
-    const root = topic.locator('div[role="group"][data-id]').first();
-    const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
-    let opened = false;
-    for (let attempt = 1; attempt <= 3 && !opened; attempt++) {
-      await page.keyboard.press('Escape').catch(() => {});
-      await root.evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => {});
-      await page.waitForTimeout(800);
-      const bb = await root.boundingBox();
-      if (!bb) throw new Error('스페이스 글 위치를 찾지 못했습니다.');
-      await page.mouse.move(bb.x + 5, bb.y - 40); // 잠깐 다른 곳 → 다시 올려야 도구 막대가 새로 뜸
-      await page.waitForTimeout(300);
-      await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.min(20, bb.height / 2));
-      await page.waitForTimeout(1000 + attempt * 500);
-      const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
-      const p = pos.sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
-      if (!p) continue;
-      await page.mouse.click(p.x, p.y);
-      opened = await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false);
+    let topic = await findTopic(page, ref);
+    const hasOn = async (t) => (await t.locator('[aria-label]').evaluateAll((els, e) => els.some((x) => (x.getAttribute('aria-label') || '').includes(e) && /반응/.test(x.getAttribute('aria-label'))), emojiName));
+    if (await hasOn(topic)) return 'already';
+    let picked = await reactOn(page, topic.locator('div[role="group"][data-id]').first(), emojiName);
+    if (!picked) {
+      await openThread(page, topic);
+      picked = await reactOn(page, page.locator(THREAD_VIEW).first().locator('div[role="group"][data-id]').first(), emojiName);
+      await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+      await page.locator(TOPICS).first().waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(1500);
     }
-    if (!opened) { await page.keyboard.press('Escape').catch(() => {}); throw new Error('완료 스티커 창을 열지 못했습니다.'); }
-    await search.fill(emojiName);
-    await page.waitForTimeout(1500);
-    await page.locator(`[role="menuitem"][aria-label=":${emojiName}:"], [role="menuitem"][aria-label*="${emojiName}"]`).filter({ visible: true }).first().click({ timeout: 10000 });
+    if (!picked) throw new Error('완료 스티커 창을 열지 못했습니다.');
     await page.waitForTimeout(2000);
-    if (!(await has())) { await page.keyboard.press('Escape'); throw new Error('완료 스티커가 달렸는지 확인하지 못했습니다.'); }
+    topic = await findTopic(page, ref);
+    if (!(await hasOn(topic))) throw new Error('완료 스티커가 달렸는지 확인하지 못했습니다.');
     return 'added';
   });
+}
+
+// 글(root)에 마우스를 올려 [반응 추가] → 검색해서 스티커 선택. 도구 막대가 늦게 뜨거나 다른 글 것을 누를 수 있어 3번까지
+async function reactOn(page, root, emojiName) {
+  const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await page.keyboard.press('Escape').catch(() => {});
+    await root.evaluate((el) => el.scrollIntoView({ block: 'center' })).catch(() => {});
+    await page.waitForTimeout(800);
+    const bb = await root.boundingBox().catch(() => null);
+    if (!bb) return false;
+    await page.mouse.move(bb.x + 5, Math.max(5, bb.y - 40)); // 잠깐 다른 곳 → 다시 올려야 도구 막대가 새로 뜸
+    await page.waitForTimeout(300);
+    await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.min(20, bb.height / 2));
+    await page.waitForTimeout(1000 + attempt * 500);
+    const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
+    const p = pos.sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
+    if (!p) continue;
+    await page.mouse.click(p.x, p.y);
+    if (!(await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false))) continue;
+    await search.fill(emojiName);
+    await page.waitForTimeout(1500);
+    const item = page.locator(`[role="menuitem"][aria-label=":${emojiName}:"], [role="menuitem"][aria-label*="${emojiName}"]`).filter({ visible: true }).first();
+    if (await item.click({ timeout: 8000 }).then(() => true, () => false)) return true;
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+  return false;
 }
