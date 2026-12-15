@@ -6,7 +6,7 @@ import * as gchat from './gchat.mjs';
 import * as gpt from './gpt.mjs';
 import * as store from './store.mjs';
 import { loadConfig } from './paths.mjs';
-import { fmtKst, noteFailure, clearProblem, notify } from './core.mjs';
+import { fmtKst, noteFailure, clearProblem, notify, logEvent, setDoing } from './core.mjs';
 
 const MAX_PART = 1900; // 로톡 입력칸 2000자 제한보다 조금 작게
 export const PART_SEP = '======== (여기서 나눠 보냄) ========';
@@ -86,6 +86,7 @@ export async function trackAll() {
     const cfg = loadConfig();
     const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
     for (const id of ids) {
+      setDoing(`답변 진행 확인 중: ${store.load().items[id]?.client} 스레드 읽는 중`);
       try { await trackOne(id); } catch (e) {
         const login = noteFailure(e.message) && /로그인/.test(e.message);
         const st = store.load();
@@ -100,6 +101,7 @@ export async function trackAll() {
     lastTrack = new Date().toISOString();
   } finally {
     tracking = false;
+    setDoing('');
   }
 }
 
@@ -115,6 +117,7 @@ async function trackOneInner(id) {
   let it = st.items[id];
   if (!it) return;
   const tr = (it.track ||= { stage: it.category === 'A' ? 'drafting' : 'waitAnswer' });
+  const prevStage = tr.stage;
   delete tr.error;
 
   if (it.category === 'A') {
@@ -148,22 +151,30 @@ async function trackOneInner(id) {
   if (t.answerPosted) t.stage = t.reacted && (t.closingSent || t.skipClosing) ? 'finished' : 'posted';
   else t.stage = j.stage;
   if (t.reacted && t.stage !== 'finished' && !t.answerPosted) t.stage = 'finished'; // 팀장님이 직접 다 끝낸 경우
+  if (prevStage !== t.stage && STAGE_MSG[t.stage]) logEvent(`${it.client}: ${STAGE_MSG[t.stage](it)}`, t.stage === 'approved' ? 'ok' : 'info');
   store.save(st);
   if (t.stage === 'approved') await prepareClosing(id);
   if (t.stage === 'answered') await autoReview(id, cfg);
 }
 
 // 변호사님 답변이 올라오면 대표님께 검토 요청을 자동으로 (config.autoReview, 기본 켜짐)
-// 답변을 여러 번 나눠 올리실 수 있어, 답변이 4분 동안 그대로일 때 요청. 실패하면 다음 확인 때 다시 (3번까지)
+// 답변을 여러 번 나눠 올리실 수 있어, 답변이 1분(reviewWaitMinutes) 동안 그대로일 때 요청. 실패하면 다음 확인 때 다시 (3번까지)
+const STAGE_MSG = {
+  answered: (it) => `${it.lawyer} 변호사님 답변 도착 → 1분 뒤 대표님께 검토 요청을 자동으로 올립니다`,
+  reviewing: () => '대표님 검토 중 (대표님 답장을 기다립니다)',
+  approved: () => '대표님 게재 승인 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요',
+  finished: () => '마무리 완료',
+};
 async function autoReview(id, cfg) {
   if (cfg.autoReview === false) return;
   const it = store.load().items[id];
   const t = it?.track;
   if (!t || t.reviewRequested || (t.autoReviewFails || 0) >= 3) return;
-  if (t.answerSeenAt && Date.now() - new Date(t.answerSeenAt).getTime() < 4 * 60000) return;
+  if (t.answerSeenAt && Date.now() - new Date(t.answerSeenAt).getTime() < (cfg.reviewWaitMinutes ?? 1) * 60000) return;
   try {
     await requestReview(id, {});
     notify('대표님 검토 요청을 올렸어요', `${it.client} (${it.lawyer} 변호사님 답변)`);
+    logEvent(`${it.client}: 구글챗 스레드에 @이승우 대표님 검토 요청 올림`, 'ok');
   } catch (e) {
     const st = store.load();
     const tt = st.items[id].track;
@@ -299,6 +310,7 @@ export function finish(id, { answerText, closing, doAnswer, doClosing, doThanks,
     const t2 = it.track;
     if (t2.answerPosted && (t2.closingSent || t2.skipClosing) && (it.category === 'A' || t2.reacted || !doReaction)) {
       t2.stage = 'finished'; t2.finishedAt = new Date().toISOString();
+      logEvent(`${it.client}: 로톡에 답변 게재·마무리 완료`, 'ok');
       store.log({ at: fmtKst(t2.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: it.posted ? 'O' : '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `답변 게재 완료 (${t2.answerBy || ''})` });
     }
     store.save(st);

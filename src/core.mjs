@@ -3,7 +3,9 @@ import * as lawtalk from './lawtalk.mjs';
 import * as gchat from './gchat.mjs';
 import * as gpt from './gpt.mjs';
 import * as store from './store.mjs';
-import { loadConfig } from './paths.mjs';
+import { loadConfig, DATA_DIR } from './paths.mjs';
+import { readFileSync, appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const CLOSED = new Set(['auto_closed', 'closed', 'blocked']);
 
@@ -61,26 +63,73 @@ export function setNotifier(fn) { notifier = fn; }
 export function notify(title, body) { if (notifier) try { notifier(title, body); } catch {} }
 
 // 로그인 풀림·GPT 실패 같은 '사람이 손봐야 하는 문제'. 풀리면 자동으로 지워지고, 알림은 같은 문제당 1시간에 한 번
-const problems = {}; // key -> { text, since }
+// 문제별 원인과 팀장님이 할 일 (화면·알림에 그대로 보여줌)
+export const PROBLEM_GUIDE = {
+  google: {
+    title: '구글 로그인이 풀렸어요',
+    solved: '구글 로그인 다시 됨',
+    cause: '회사 구글 계정은 보안 설정 때문에 하루 1~2번 저절로 로그아웃돼요. 프로그램 고장이 아니에요.',
+    fix: ['작업 표시줄에서 전용 크롬 창(로톡·구글챗이 열린 크롬)을 엽니다.', '구글챗 탭에서 성지현 팀장님 계정으로 다시 로그인합니다.', '끝! 2분 안에 밀린 일을 자동으로 이어서 합니다. 이 빨간 상자가 사라지면 정상이에요.'],
+  },
+  lawtalk: {
+    title: '로톡 로그인이 풀렸어요',
+    solved: '로톡 로그인 다시 됨',
+    cause: '로톡 매니저 로그인이 만료됐어요.',
+    fix: ['전용 크롬 창에서 로톡 탭을 엽니다.', '로톡 매니저에 다시 로그인합니다.', '2분 안에 자동으로 이어서 합니다.'],
+  },
+  gpt: {
+    title: 'GPT(ChatGPT)가 응답하지 않아요',
+    solved: 'GPT 다시 응답함',
+    cause: 'ChatGPT 사용량 한도에 걸렸거나, ChatGPT 로그인이 풀렸거나, 인터넷이 잠깐 끊겼을 수 있어요.',
+    fix: ['15분마다 저절로 다시 시도하니 먼저 기다려 주세요.', '몇 시간째 계속되면: 모듈\\로톡문의\\설치.bat 을 실행해 ChatGPT 로그인 단계를 다시 해 주세요.', '그래도 안 되면 이승철 차장에게 알려 주세요.'],
+  },
+  chrome: {
+    title: '전용 크롬이 열리지 않아요',
+    solved: '전용 크롬 다시 연결됨',
+    cause: '전용 크롬이 멈췄거나, 같은 크롬 창이 두 개 열려 있을 수 있어요.',
+    fix: ['열려 있는 전용 크롬 창을 모두 닫습니다.', '법승도우미에서 로톡 빠른문의 스위치를 껐다가 다시 켭니다.', '그래도 안 되면 컴퓨터를 다시 시작해 주세요.'],
+  },
+};
+const problems = {}; // key -> { since }
 const alerted = {};
-export function setProblem(key, text) {
-  if (!problems[key]) problems[key] = { text, since: new Date().toISOString() };
-  else problems[key].text = text;
+export function setProblem(key) {
+  const g = PROBLEM_GUIDE[key];
+  if (!problems[key]) { problems[key] = { since: new Date().toISOString() }; logEvent(`⚠ ${g.title}`, 'warn'); }
   if (notifier && (!alerted[key] || Date.now() - alerted[key] > 3600000)) {
     alerted[key] = Date.now();
-    try { notifier('로톡 빠른문의: 확인이 필요해요', text); } catch {}
+    try { notifier(`로톡 빠른문의: ${g.title}`, `${g.fix[0]} ${g.fix[1] || ''}`); } catch {}
   }
 }
-export function clearProblem(key) { delete problems[key]; delete alerted[key]; }
-export const listProblems = () => Object.values(problems).map((p) => p.text);
+export function clearProblem(key) {
+  if (problems[key]) logEvent(`✔ 해결됨: ${PROBLEM_GUIDE[key].solved} → 다시 정상 작동`, 'ok');
+  delete problems[key]; delete alerted[key];
+}
+export const listProblems = () => Object.entries(problems).map(([key, p]) => ({ key, since: p.since, ...PROBLEM_GUIDE[key] }));
 const isLogin = (msg) => /로그인/.test(msg || '');
 function problemFrom(msg) {
-  if (/구글/.test(msg) && isLogin(msg)) return ['google', '구글 로그인이 풀렸어요. 전용 크롬에서 구글챗에 다시 로그인해 주세요. 로그인하면 밀린 문의는 자동으로 이어서 처리돼요.'];
-  if (/로톡/.test(msg) && isLogin(msg)) return ['lawtalk', '로톡 로그인이 풀렸어요. 전용 크롬에서 로톡 매니저에 다시 로그인해 주세요. 로그인하면 자동으로 이어서 처리돼요.'];
-  if (/GPT|Codex/i.test(msg)) return ['gpt', 'GPT(ChatGPT) 호출이 안 돼요. 사용량 한도이거나 로그인이 풀렸을 수 있어요. 15분마다 다시 시도해요.'];
+  if (/구글/.test(msg) && isLogin(msg)) return 'google';
+  if (/로톡/.test(msg) && isLogin(msg)) return 'lawtalk';
+  if (/GPT|Codex/i.test(msg)) return 'gpt';
+  if (/전용 크롬|크롬을 찾을 수|ECONNREFUSED|connectOverCDP|Target page, context or browser has been closed/i.test(msg)) return 'chrome';
   return null;
 }
-export function noteFailure(msg) { const p = problemFrom(msg); if (p) setProblem(p[0], p[1]); return !!p; }
+export function noteFailure(msg) { const p = problemFrom(msg); if (p) setProblem(p); return !!p; }
+
+// ---------- 활동 기록 (팀장님이 프로그램이 뭘 했는지 볼 수 있게) ----------
+const EVENT_FILE = join(DATA_DIR, '활동기록.txt');
+const events = (() => {
+  try {
+    return readFileSync(EVENT_FILE, 'utf8').trim().split('\n').slice(-40).map((l) => { const [at, kind, ...r] = l.split('\t'); return { at, kind, text: r.join('\t') }; }).filter((e) => e.text);
+  } catch { return []; }
+})();
+export function logEvent(text, kind = 'info') {
+  const e = { at: new Date().toISOString(), kind, text };
+  events.push(e);
+  if (events.length > 40) events.shift();
+  try { appendFileSync(EVENT_FILE, `${e.at}\t${kind}\t${text.replace(/\n/g, ' ')}\n`, 'utf8'); } catch {}
+}
+let nowDoing = '';
+export function setDoing(text) { nowDoing = text || ''; }
 
 // ---------- 순번 (빠진 변호사님은 건너뜀) ----------
 export function rotationOrder(cfg = loadConfig(), st = store.load()) {
@@ -106,7 +155,7 @@ export function hubStatus(version, extra = {}) {
   const newCount = s.items.filter((i) => ['ready', 'error'].includes(i.state)).length;
   const pending = newCount + (extra.todo || 0);
   const badges = [];
-  for (const p of s.problems) badges.push({ text: p.split('.')[0], cls: 'warn' });
+  for (const p of s.problems) badges.push({ text: p.title, cls: 'warn' });
   if (s.lastError && !s.problems.length) badges.push({ text: '확인 중 오류가 있어요', cls: 'warn' });
   badges.push(newCount ? { text: `새 문의 처리 대기 ${newCount}건`, cls: 'warn' } : { text: '새 문의 처리 대기 없음', cls: 'ok' });
   if (s.lastScan) {
@@ -114,6 +163,7 @@ export function hubStatus(version, extra = {}) {
     badges.push({ text: `마지막 확인 ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}` });
   }
   badges.push({ text: `다음 순번 ${s.nextLawyer}` });
+  if (s.nowDoing) badges.push({ text: `지금: ${s.nowDoing.slice(0, 28)}` });
   return { version, idle: !isBusy() && !extra.busy, pending, badges };
 }
 
@@ -124,6 +174,7 @@ const progress = [];
 function note(msg) {
   progress.push(`${new Date().toLocaleTimeString('ko-KR')} ${msg}`);
   if (progress.length > 30) progress.shift();
+  nowDoing = msg;
 }
 
 export function snapshot() {
@@ -140,7 +191,7 @@ export function snapshot() {
   });
   items.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return {
-    scanning, lastScan, lastError, progress: progress.slice(-8),
+    scanning, lastScan, lastError, progress: progress.slice(-8), nowDoing, events: events.slice(-25).reverse(),
     nextLawyer: order.length ? cfg.lawyers[order[0]].name : '(모두 빠짐)',
     lawyers: cfg.lawyers.map((l) => l.name),
     absent: st.absent || [], holidays: st.holidays || [], problems: listProblems(),
@@ -223,9 +274,11 @@ export async function scan() {
         }
         item.state = 'ready';
         clearProblem('gpt');
+        logEvent(`새 문의: ${name} → ${item.weekend ? `${item.offKind} 접수` : `${cls.category}유형`} (${(cls.fields || []).join('·') || '분류 완료'})`);
       } catch (e) {
         item.state = 'error';
         item.error = e.message;
+        logEvent(`새 문의: ${name} → GPT 분류 실패 (15분 뒤 다시 시도)`, 'warn');
         item.gptTries = 1; item.gptTriedAt = new Date().toISOString();
         noteFailure(e.message);
       }
@@ -257,6 +310,7 @@ export async function scan() {
       try { notifier(title, lines.join('\n').slice(0, 250) || '법승도우미 → 로톡 빠른문의 [화면 보기]'); } catch {}
     }
     note(firstRun ? `첫 확인 완료: 새 문의 ${nNew}건 (기존 처리분은 제외)` : `확인 완료: 새 문의 ${nNew}건`);
+    nowDoing = '';
   } catch (e) {
     lastError = e.message;
     noteFailure(e.message);
@@ -303,7 +357,7 @@ async function autoProcess() {
       Object.assign(it, cur);
     }
     const why = autoBlock(it, cfg);
-    if (why) { it.autoTried = new Date().toISOString(); it.autoHeld = why; store.save(st); res.held.push(`${it.client} - ${why}`); note(`${it.client}: 자동 진행 안 함 (${why})`); continue; }
+    if (why) { it.autoTried = new Date().toISOString(); it.autoHeld = why; store.save(st); res.held.push(`${it.client} - ${why}`); note(`${it.client}: 자동 진행 안 함 (${why})`); logEvent(`${it.client}: 자동으로 올리지 않고 멈춤 — ${why} → [처리 대기]에서 확인 후 [승인 후 진행]`, 'warn'); continue; }
     const order = rotationOrder(cfg, st);
     if (!order.length && !it.weekend && it.category !== 'A') { it.autoTried = new Date().toISOString(); it.autoHeld = '배정할 수 있는 변호사님이 없음 (모두 빠짐)'; store.save(st); res.held.push(`${it.client} - ${it.autoHeld}`); continue; }
     it.autoTried = new Date().toISOString();
@@ -316,6 +370,7 @@ async function autoProcess() {
       st.items[id].auto = true;
       store.save(st);
       res.done.push(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (팀장님 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
+      logEvent(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 메시지 보냄 (스페이스에는 안 올림)` : it.category === 'A' ? `${it.client}: A유형 → 팀장님 직접 답변 (답변 초안은 [답변 진행]에)` : `${it.client}: 구글챗에 @${lawyer} 변호사님 태그로 올림 + 로톡 중간 안내 보냄`, 'ok');
     } catch (e) {
       if (noteFailure(e.message) && isLogin(e.message)) {
         // 로그인 풀림: 다시 로그인하면 다음 확인 때 남은 단계부터 자동으로 이어서
@@ -330,8 +385,10 @@ async function autoProcess() {
           delete cur.autoTried;
           cur.autoRetryAt = new Date(Date.now() + 3 * 60000).toISOString();
           note(`${it.client}: 자동 진행 실패 → 3분 뒤 다시 시도 (${cur.autoFails}/3)`);
+          logEvent(`${it.client}: 올리기 실패 → 3분 뒤 다시 시도 (${cur.autoFails}/3)`, 'warn');
         } else {
           cur.autoHeld = `자동 진행 3번 실패: ${e.message}`;
+          logEvent(`${it.client}: 3번 시도했지만 실패 → [처리 대기]에서 확인 후 [승인 후 진행]`, 'warn');
           res.held.push(`${it.client} - 자동 진행 3번 실패: ${e.message}`);
         }
         store.save(st);
