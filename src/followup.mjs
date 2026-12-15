@@ -79,11 +79,19 @@ function judge(thread, cfg) {
 
 // 주기적으로: 진행 중인 문의의 스레드를 차례로 읽어 단계 갱신
 export const isTracking = () => tracking;
+let firstTrack = true;
 export async function trackAll() {
   if (tracking) return;
   tracking = true;
   try {
     const cfg = loadConfig();
+    if (firstTrack) {
+      // 켜질 때 한 번: 예전에 실패해서 멈춘 자동 검토 요청을 다시 시도할 수 있게
+      firstTrack = false;
+      const st = store.load();
+      for (const it of Object.values(st.items)) if (it.track && !it.track.reviewRequested) delete it.track.autoReviewFails;
+      store.save(st);
+    }
     const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
     for (const id of ids) {
       setDoing(`답변 진행 확인 중: ${store.load().items[id]?.client} 스레드 읽는 중`);
@@ -150,6 +158,7 @@ async function trackOneInner(id) {
   if (j.thanked) t.thanked ||= t.lastCheck;
   if (t.answerPosted) t.stage = t.reacted && (t.closingSent || t.skipClosing) ? 'finished' : 'posted';
   else t.stage = j.stage;
+  if (t.stage === 'answered' && t.reviewRequested) t.stage = 'reviewing'; // 우리가 이미 검토 요청을 올림
   if (t.reacted && t.stage !== 'finished' && !t.answerPosted) t.stage = 'finished'; // 팀장님이 직접 다 끝낸 경우
   if (prevStage !== t.stage && STAGE_MSG[t.stage]) logEvent(`${it.client}: ${STAGE_MSG[t.stage](it)}`, t.stage === 'approved' ? 'ok' : 'info');
   store.save(st);
@@ -203,7 +212,7 @@ async function autoPublish(id, cfg) {
 // 변호사님 답변이 올라오면 대표님께 검토 요청을 자동으로 (config.autoReview, 기본 켜짐)
 // 답변을 여러 번 나눠 올리실 수 있어, 답변이 1분(reviewWaitMinutes) 동안 그대로일 때 요청. 실패하면 다음 확인 때 다시 (3번까지)
 const STAGE_MSG = {
-  answered: (it) => `${it.lawyer} 변호사님 답변 도착 → 1분 뒤 대표님께 검토 요청을 자동으로 올립니다`,
+  answered: (it) => `${it.lawyer} 변호사님 답변 도착 → 대표님께 검토 요청을 자동으로 올립니다`,
   reviewing: () => '대표님 검토 중 (대표님 답장을 기다립니다)',
   approved: (it) => it.category === 'A' ? '게재 준비됨 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요' : (loadConfig().autoPublish === false ? '대표님 게재 승인 → [답변 진행] 카드에서 내용 확인 후 [승인 후 진행]을 눌러 주세요' : '대표님 게재 승인 → 마무리 문구를 만든 뒤 로톡에 자동으로 게재합니다'),
   finished: () => '마무리 완료',
@@ -213,7 +222,7 @@ async function autoReview(id, cfg) {
   const it = store.load().items[id];
   const t = it?.track;
   if (!t || t.reviewRequested || (t.autoReviewFails || 0) >= 3) return;
-  if (t.answerSeenAt && Date.now() - new Date(t.answerSeenAt).getTime() < (cfg.reviewWaitMinutes ?? 1) * 60000) return;
+  if (t.answerSeenAt && Date.now() - new Date(t.answerSeenAt).getTime() < (cfg.reviewWaitMinutes ?? 0) * 60000) return;
   try {
     await requestReview(id, {});
     notify('대표님 검토 요청을 올렸어요', `${it.client} (${it.lawyer} 변호사님 답변)`);

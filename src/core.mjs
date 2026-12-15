@@ -4,7 +4,7 @@ import * as gchat from './gchat.mjs';
 import * as gpt from './gpt.mjs';
 import * as store from './store.mjs';
 import { loadConfig, DATA_DIR } from './paths.mjs';
-import { readFileSync, appendFileSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const CLOSED = new Set(['auto_closed', 'closed', 'blocked']);
@@ -119,14 +119,29 @@ export function noteFailure(msg) { const p = problemFrom(msg); if (p) setProblem
 const EVENT_FILE = join(DATA_DIR, '활동기록.txt');
 const events = (() => {
   try {
-    return readFileSync(EVENT_FILE, 'utf8').trim().split('\n').slice(-40).map((l) => { const [at, kind, ...r] = l.split('\t'); return { at, kind, text: r.join('\t') }; }).filter((e) => e.text);
+    return readFileSync(EVENT_FILE, 'utf8').trim().split('\n').slice(-200).map((l) => { const [at, kind, ...r] = l.split('\t'); return { at, kind, text: r.join('\t') }; }).filter((e) => e.text);
   } catch { return []; }
 })();
+// 활동 기록은 하루(24시간)만 보관
+const DAY = 86400000;
+const dayAgo = () => new Date(Date.now() - DAY).toISOString();
+let lastTrim = 0;
+function trimEvents() {
+  const cut = dayAgo();
+  while (events.length && events[0].at < cut) events.shift();
+  if (Date.now() - lastTrim < 3600000) return;
+  lastTrim = Date.now();
+  try {
+    const lines = readFileSync(EVENT_FILE, 'utf8').split('\n').filter((l) => l && l.split('\t')[0] >= cut);
+    writeFileSync(EVENT_FILE, lines.length ? lines.join('\n') + '\n' : '', 'utf8');
+  } catch {}
+}
 export function logEvent(text, kind = 'info') {
   const e = { at: new Date().toISOString(), kind, text };
   events.push(e);
-  if (events.length > 40) events.shift();
+  if (events.length > 200) events.shift();
   try { appendFileSync(EVENT_FILE, `${e.at}\t${kind}\t${text.replace(/\n/g, ' ')}\n`, 'utf8'); } catch {}
+  trimEvents();
 }
 let nowDoing = '';
 export function setDoing(text) { nowDoing = text || ''; }
@@ -191,7 +206,7 @@ export function snapshot() {
   });
   items.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return {
-    scanning, lastScan, lastError, progress: progress.slice(-8), nowDoing, events: events.slice(-25).reverse(),
+    scanning, lastScan, lastError, progress: progress.slice(-8), nowDoing, events: (trimEvents(), events.slice().reverse()),
     nextLawyer: order.length ? cfg.lawyers[order[0]].name : '(모두 빠짐)',
     lawyers: cfg.lawyers.map((l) => l.name),
     absent: st.absent || [], holidays: st.holidays || [], problems: listProblems(),

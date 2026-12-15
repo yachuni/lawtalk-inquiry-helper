@@ -71,7 +71,7 @@
   <div id="pending"></div>
   <h2>답변 진행 <span class="muted" style="font-weight:normal">— 변호사님 답변 → 대표님 검토 → 로톡 게재 → 마무리 (<span id="trackMeta"></span>) <button onclick="trackNow()" id="trackBtn" style="padding:3px 10px;font-size:12px">지금 확인</button></span></h2>
   <div id="tracks"></div>
-  <details class="card" id="eventsBox" open><summary><b>활동 기록</b> <span class="muted">— 프로그램이 한 일 (최근 25개, 전체는 data\활동기록.txt)</span></summary><div id="events" style="margin-top:10px"></div></details>
+  <details class="card" id="eventsBox" open><summary><b>활동 기록</b> <span class="muted">— 프로그램이 한 일 (최근 24시간)</span></summary><div id="events" style="margin-top:10px"></div></details>
   <details class="card"><summary><b>문제가 생기면</b> <span class="muted">— 상황별 원인과 대처 방법</span></summary><div style="margin-top:10px;font-size:14px;line-height:1.7">
     <p><b>🔴 "구글 로그인이 풀렸어요"</b> — 회사 구글 계정은 하루 1~2번 저절로 로그아웃돼요(보안 설정, 고장 아님). 전용 크롬의 구글챗 탭에서 다시 로그인하면 2분 안에 밀린 일을 이어서 해요.</p>
     <p><b>🔴 "로톡 로그인이 풀렸어요"</b> — 전용 크롬의 로톡 탭에서 다시 로그인하면 돼요.</p>
@@ -83,7 +83,7 @@
     <p><b>⚪ 화면이 "프로그램 연결이 끊겼습니다"</b> — 법승도우미에서 로톡 빠른문의 스위치가 켜져 있는지 보고, 꺼져 있으면 켜 주세요.</p>
     <p>그 밖에 이상하면 이 화면과 <b>활동 기록</b>을 캡처해서 이승철 차장에게 보내 주세요.</p>
   </div></details>
-  <h2>최근 처리 내역</h2>
+  <h2>최근 처리 내역 <span class="muted" style="font-weight:normal">— 최근 24시간</span></h2>
   <div id="done"></div>
 </main>
 <div class="toast" id="toast"></div>
@@ -318,8 +318,10 @@ function render() {
   document.getElementById('trackBtn').disabled = S.tracking;
   for (const id of [...editing]) if (!document.querySelector(`.card[data-id="${id}"]`)) editing.delete(id);
 
-  const done = S.items.filter((i) => ['done', 'skipped'].includes(i.state)).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 15);
-  document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="empty">아직 없습니다.</div>`;
+  // 최근 처리 내역은 하루(24시간) 안에 끝난 것만 (전체 기록은 data\처리기록.csv)
+  const dayAgo = new Date(Date.now() - 86400000).toISOString();
+  const done = S.items.filter((i) => ['done', 'skipped'].includes(i.state) && (i.track?.finishedAt || i.doneAt || i.receivedAt) >= dayAgo).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
+  document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="empty">최근 24시간 동안 처리한 문의가 없습니다.</div>`;
 }
 
 async function refresh() {
