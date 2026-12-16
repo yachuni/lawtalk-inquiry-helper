@@ -26,11 +26,55 @@ $dest = Join-Path $hub '모듈\로톡문의'
 
 # Git·Node.js 가 없으면 설치하고, 새로 깐 프로그램을 이 창에서 바로 쓰도록 PATH 를 다시 읽음 (다시 실행할 필요 없게)
 function Update-PathEnv { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
+# winget 이 없는 PC: 공식 사이트에서 직접 받아 이 사용자에게만 설치 (관리자 허용 필요 없음)
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$ProgressPreference = 'SilentlyContinue'
+$dl = Join-Path $hub '설정\내려받기'
+function Add-UserPath($dir) {
+  $up = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not $up) { $up = '' }
+  if (($up -split ';') -notcontains $dir) { [Environment]::SetEnvironmentVariable('Path', ($up.TrimEnd(';') + ';' + $dir).TrimStart(';'), 'User') }
+}
+function Install-GitDirect {
+  New-Item -ItemType Directory -Force $dl | Out-Null
+  $rel = Invoke-RestMethod 'https://api.github.com/repos/git-for-windows/git/releases/latest' -Headers @{ 'User-Agent' = 'installer' } -UseBasicParsing
+  $asset = $rel.assets | Where-Object { $_.name -match '^Git-[\d.]+-64-bit\.exe$' } | Select-Object -First 1
+  if (-not $asset) { throw 'Git 설치 파일을 찾지 못했습니다' }
+  $f = Join-Path $dl $asset.name
+  Write-Host "  내려받는 중: $($asset.name)"
+  Invoke-WebRequest $asset.browser_download_url -OutFile $f -UseBasicParsing
+  Write-Host '  설치하는 중...'
+  Start-Process $f -ArgumentList '/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', '/CURRENTUSER' -Wait
+  Remove-Item $f -Force -ErrorAction SilentlyContinue
+}
+function Install-NodeDirect {
+  New-Item -ItemType Directory -Force $dl | Out-Null
+  $v = (Invoke-RestMethod 'https://nodejs.org/dist/index.json' -UseBasicParsing | Where-Object { $_.lts } | Select-Object -First 1).version
+  $name = "node-$v-win-x64"
+  $zip = Join-Path $dl "$name.zip"
+  Write-Host "  내려받는 중: Node.js $v"
+  Invoke-WebRequest "https://nodejs.org/dist/$v/$name.zip" -OutFile $zip -UseBasicParsing
+  Write-Host '  압축 푸는 중...'
+  $base = Join-Path $env:LOCALAPPDATA 'Programs'
+  $target = Join-Path $base 'nodejs'
+  New-Item -ItemType Directory -Force $base | Out-Null
+  if (Test-Path (Join-Path $base $name)) { Remove-Item (Join-Path $base $name) -Recurse -Force }
+  if (Get-Command tar.exe -ErrorAction SilentlyContinue) { tar.exe -xf "$zip" -C "$base" } else { Expand-Archive $zip $base -Force }
+  if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+  Rename-Item (Join-Path $base $name) 'nodejs'
+  Add-UserPath $target
+  Remove-Item $zip -Force -ErrorAction SilentlyContinue
+}
 function Install-Tool($cmd, $id, $label) {
   if (Get-Command $cmd -ErrorAction SilentlyContinue) { return }
   Write-Host "$label 설치 중... (처음 한 번, 몇 분 걸려요. 허용 창이 뜨면 [예])"
   $ErrorActionPreference = 'Continue'
-  winget install -e --id $id --accept-source-agreements --accept-package-agreements --silent
+  if (Get-Command winget -ErrorAction SilentlyContinue) {
+    winget install -e --id $id --accept-source-agreements --accept-package-agreements --silent
+  } else {
+    try { if ($cmd -eq 'git') { Install-GitDirect } else { Install-NodeDirect } }
+    catch { Write-Host "  $label 받기 실패: $($_.Exception.Message)" -ForegroundColor Red }
+  }
   $ErrorActionPreference = 'Stop'
   Update-PathEnv
   if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
