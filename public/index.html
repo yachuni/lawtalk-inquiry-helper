@@ -262,11 +262,30 @@ function trackCard(it) {
   return `<div class="card" data-id="${it.id}" onfocusin="editing.add('${it.id}')">${head}${body}</div>`;
 }
 
+// 카드 목록을 새로 그림. 전체를 지우고 다시 만들면 글상자 스크롤·커서가 맨 위로 돌아가므로,
+// 내용이 바뀐 카드만 바꾸고(수정 중인 카드는 그대로) 나머지는 건드리지 않는다.
 function keepRender(el, list, cardFn, emptyText) {
-  const keep = {};
-  for (const id of editing) { const c = el.querySelector(`[data-id="${id}"]`); if (c) keep[id] = c; }
-  el.innerHTML = list.length ? list.map((i) => keep[i.id] ? `<div data-keep="${i.id}"></div>` : cardFn(i)).join('') : `<div class="empty">${emptyText}</div>`;
-  for (const [id, c] of Object.entries(keep)) { const ph = el.querySelector(`[data-keep="${id}"]`); if (ph) ph.replaceWith(c); }
+  if (!list.length) { el.innerHTML = `<div class="empty">${emptyText}</div>`; return; }
+  const want = new Set(list.map((i) => i.id));
+  for (const c of [...el.children]) if (!c.dataset.id || !want.has(c.dataset.id)) c.remove();
+  let prev = null;
+  for (const i of list) {
+    let c = [...el.children].find((x) => x.dataset.id === i.id);
+    if (!editing.has(i.id)) {
+      const html = cardFn(i);
+      if (!c || c._html !== html) {
+        const t = document.createElement('template');
+        t.innerHTML = html.trim();
+        const n = t.content.firstElementChild;
+        n._html = html;
+        if (c) c.replaceWith(n); else el.appendChild(n);
+        c = n;
+      }
+    }
+    const spot = prev ? prev.nextElementSibling : el.firstElementChild;
+    if (spot !== c) el.insertBefore(c, spot);
+    prev = c;
+  }
 }
 
 function renderSettings() {
