@@ -46,29 +46,60 @@
   .mention { color:var(--b); font-weight:bold; }
   .stage { display:inline-block; padding:2px 8px; border-radius:10px; font-size:12px; font-weight:bold; background:#eef2ff; color:#3730a3; }
   .stage.todo { background:#fff7ed; color:var(--warn); }
+  .bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 16px; cursor:pointer; }
+  .bar button { padding:4px 10px; font-size:13px; }
+  .bar .more { display:none; width:100%; }
+  .bar.open .more { display:block; }
+  h2 .cnt { font-weight:normal; color:var(--sub); font-size:13px; }
+  #setPanel { display:none; position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:15; align-items:flex-start; justify-content:center; padding:30px 16px; }
+  #setPanel.on { display:flex; }
+  #setPanel .box { background:#fff; border-radius:10px; width:100%; max-width:1000px; max-height:calc(100vh - 60px); display:flex; flex-direction:column; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+  #setPanel .tabs { display:flex; gap:4px; padding:12px 16px 0; border-bottom:1px solid var(--line); align-items:flex-end; }
+  #setPanel .tabs button { border:none; border-bottom:3px solid transparent; border-radius:0; background:none; padding:8px 14px; font-weight:bold; color:var(--sub); }
+  #setPanel .tabs button.on { color:var(--text); border-bottom-color:var(--accent); }
+  #setPanel .pane { display:none; padding:16px 20px 20px; overflow:auto; }
+  #setPanel .pane.on { display:block; }
   input.txt { font:inherit; font-size:13px; border:1px solid var(--line); border-radius:6px; padding:6px 8px; width:100%; }
 </style>
 </head>
 <body>
 <header>
   <h1>로톡 빠른문의 도우미</h1>
-  <span class="meta" id="meta"></span>
   <span class="sp"></span>
+  <button onclick="openSet()" style="background:#2d333b;border-color:#444c56;color:#fff">⚙ 설정·기록</button>
   <button class="primary" id="scanBtn" onclick="scan()">새 문의 확인</button>
 </header>
 <main>
-  <div id="dutyBox" class="card" style="padding:12px 16px"></div>
-  <div id="health" class="card" style="padding:12px 16px"></div>
+  <div id="dutyBox" class="card bar" onclick="if(!event.target.closest('button')) this.classList.toggle('open')">불러오는 중…</div>
   <div id="problems"></div>
-  <div class="status" id="status">불러오는 중…</div>
-  <details class="card" id="settingsBox"><summary><b>순번·휴무 설정</b> <span class="muted" id="setSummary"></span></summary>
+  <div class="status" id="status" style="display:none"></div>
+  <div id="followups"></div>
+  <h2>처리 대기 <span class="cnt" id="pendCnt"></span></h2>
+  <div id="pending"></div>
+  <div id="reviewWait"></div>
+  <h2>답변 진행 <span class="cnt" id="trackCnt"></span> <span class="muted" style="font-weight:normal">— 변호사님 답변 → 대표님 검토 → 로톡 게재 → 마무리 (<span id="trackMeta"></span>) <button onclick="trackNow()" id="trackBtn" style="padding:3px 10px;font-size:12px">지금 확인</button></span></h2>
+  <div id="tracks"></div>
+  <details style="margin-top:24px"><summary><b style="font-size:15px">최근 처리 내역</b> <span class="cnt muted" id="doneCnt"></span></summary>
+  <div id="done" style="margin-top:10px"></div></details>
+</main>
+<div id="setPanel" onclick="if(event.target===this) closeSet()">
+ <div class="box">
+  <div class="tabs">
+    <button data-p="set" class="on" onclick="setTab('set')">순번·휴무</button>
+    <button data-p="crit" onclick="setTab('crit')">질문 거르기 기준</button>
+    <button data-p="ev" onclick="setTab('ev')">활동 기록</button>
+    <button data-p="help" onclick="setTab('help')">문제가 생기면</button>
+    <span style="flex:1"></span>
+    <button onclick="closeSet()" style="font-size:18px;padding:4px 10px" title="닫기">✕</button>
+  </div>
+  <div class="pane on" id="pane-set"><div class="muted" id="setSummary"></div>
     <div style="margin-top:12px"><b>변호사님 순번</b> <span class="muted">— 휴가·출장 중인 분은 [빠짐]으로 두면 자동으로 건너뛰어요. 이름을 누르면 그분이 다음 순번이 돼요.</span></div>
     <div id="lawyerRow" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
     <div style="margin-top:16px"><b>공휴일</b> <span class="muted">— 공휴일 전날 오후 6시 ~ 공휴일 오후 6시 접수 문의는 스페이스에 올리지 않고 공휴일 안내만 보내요.</span></div>
     <div style="margin-top:8px"><input type="date" id="holInput"> <button onclick="addHoliday()">추가</button></div>
     <div id="holRow" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
-  </details>
-  <details class="card" id="criteriaBox" ontoggle="if(this.open) loadCriteria()"><summary><b>질문 거르기 기준</b> <span class="muted" id="critSummary">— 서면 작성 요청처럼 변호사님께 보내지 않고 안내만 할 질문</span></summary>
+  </div>
+  <div class="pane" id="pane-crit"><div><b>질문 거르기 기준</b> <span class="muted">— 서면 작성 요청처럼 변호사님께 보내지 않고 안내만 할 질문</span></div>
     <div class="muted" style="margin-top:10px;line-height:1.6">
       GPT가 새 문의마다 이 기준을 읽고 거를지 판단해요. 걸러진 문의는 빨간 "거름 후보" 카드로 멈추고, 당번이 확인한 뒤 보내요.<br>
       · <b>거를 질문</b>은 "- 종류이름: 설명" 모양으로 적어 주세요 (종류이름이 카드에 표시돼요). · <b>거르지 않을 질문</b>도 적어 두면 잘못 거르는 일이 줄어요.<br>
@@ -81,15 +112,9 @@
     <div style="margin-top:14px"><b>시험해 보기</b> <span class="muted">— 예시 문의를 넣고 위 기준(저장 전 내용 그대로)으로 어떻게 분류되는지 봐요. 아무것도 보내지 않아요. (30초~1분)</span></div>
     <textarea id="critSample" style="min-height:90px;margin-top:6px" placeholder="예: 다음 주 변론기일인데 준비서면을 어떻게 써야 하나요? 대신 써 주실 수 있나요?"></textarea>
     <div class="actions"><span id="critResult" style="flex:1"></span><button onclick="testCriteria()" id="critTestBtn">시험해 보기</button></div>
-  </details>
-  <div id="followups"></div>
-  <h2>처리 대기</h2>
-  <div id="pending"></div>
-  <div id="reviewWait"></div>
-  <h2>답변 진행 <span class="muted" style="font-weight:normal">— 변호사님 답변 → 대표님 검토 → 로톡 게재 → 마무리 (<span id="trackMeta"></span>) <button onclick="trackNow()" id="trackBtn" style="padding:3px 10px;font-size:12px">지금 확인</button></span></h2>
-  <div id="tracks"></div>
-  <details class="card" id="eventsBox" open><summary><b>활동 기록</b> <span class="muted">— 프로그램이 한 일 (최근 24시간)</span></summary><div id="events" style="margin-top:10px"></div></details>
-  <details class="card"><summary><b>문제가 생기면</b> <span class="muted">— 상황별 원인과 대처 방법</span></summary><div style="margin-top:10px;font-size:14px;line-height:1.7">
+  </div>
+  <div class="pane" id="pane-ev"><div class="muted">프로그램이 한 일 (최근 24시간)</div><div id="events" style="margin-top:10px"></div></div>
+  <div class="pane" id="pane-help"><div style="font-size:14px;line-height:1.7">
     <p><b>🔴 "구글 로그인이 풀렸어요"</b> — 회사 구글 계정은 하루 1~2번 저절로 로그아웃돼요(보안 설정, 고장 아님). 전용 크롬의 구글챗 탭에서 다시 로그인하면 2분 안에 밀린 일을 이어서 해요.</p>
     <p><b>🔴 "로톡 로그인이 풀렸어요"</b> — 전용 크롬의 로톡 탭에서 다시 로그인하면 돼요.</p>
     <p><b>🔴 "GPT가 응답하지 않아요"</b> — ChatGPT 사용량 한도일 수 있어요. 15분마다 저절로 다시 해요. 몇 시간째 그대로면 모듈\로톡문의\설치.bat 을 실행해 ChatGPT 로그인을 다시 해 주세요.</p>
@@ -98,11 +123,10 @@
     <p><b>🟡 로톡 자동 게재를 멈췄어요</b> — 게재 마감이 지났거나, 로톡에 이미 다른 답변이 있는 경우예요. [답변 진행] 카드에서 내용을 보고 [승인 후 진행] 또는 [목록에서 빼기]를 눌러 주세요.</p>
     <p><b>🟡 [답변 진행] 카드에 빨간 줄</b> — 대부분 로그인 문제예요. 위 빨간 상자의 안내를 따르면 다음 확인 때 저절로 사라져요. 글이 지워진 문의라면 [목록에서 빼기].</p>
     <p><b>⚪ 화면이 "프로그램 연결이 끊겼습니다"</b> — 법승도우미에서 로톡 빠른문의 스위치가 켜져 있는지 보고, 꺼져 있으면 켜 주세요.</p>
-    <p>그 밖에 이상하면 이 화면과 <b>활동 기록</b>을 캡처해서 이승철 차장에게 보내 주세요.</p>
-  </div></details>
-  <h2>최근 처리 내역 <span class="muted" style="font-weight:normal">— 최근 24시간</span></h2>
-  <div id="done"></div>
-</main>
+    <p>그 밖에 이상하면 이 화면과 [⚙ 설정·기록] → <b>활동 기록</b>을 캡처해서 이승철 차장에게 보내 주세요.</p>
+  </div></div>
+ </div>
+</div>
 <div class="toast" id="toast"></div>
 <!-- 확인 창: 자동화 크롬에서는 브라우저 기본 confirm()이 자동 취소되므로 화면 안에 직접 그린다 -->
 <div id="modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:20;align-items:center;justify-content:center">
@@ -120,6 +144,15 @@ let S = null;
 const editing = new Set(); // 사용자가 수정 중인 카드는 새로고침으로 덮어쓰지 않음
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
 
+// ---------- 설정·기록 창 ----------
+function openSet(tab) { document.getElementById('setPanel').classList.add('on'); if (tab) setTab(tab); }
+function closeSet() { document.getElementById('setPanel').classList.remove('on'); }
+function setTab(t) {
+  for (const b of document.querySelectorAll('#setPanel .tabs button[data-p]')) b.classList.toggle('on', b.dataset.p === t);
+  for (const p of document.querySelectorAll('#setPanel .pane')) p.classList.toggle('on', p.id === 'pane-' + t);
+  if (t === 'crit') loadCriteria();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.getElementById('modal').style.display !== 'flex') closeSet(); });
 function toast(msg, isErr) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'toast' + (isErr ? ' err' : ''); t.style.display = 'block';
@@ -279,7 +312,7 @@ function trackCard(it) {
 // 카드 목록을 새로 그림. 전체를 지우고 다시 만들면 글상자 스크롤·커서가 맨 위로 돌아가므로,
 // 내용이 바뀐 카드만 바꾸고(수정 중인 카드는 그대로) 나머지는 건드리지 않는다.
 function keepRender(el, list, cardFn, emptyText) {
-  if (!list.length) { el.innerHTML = `<div class="empty">${emptyText}</div>`; return; }
+  if (!list.length) { el.innerHTML = ''; return; }
   const want = new Set(list.map((i) => i.id));
   for (const c of [...el.children]) if (!c.dataset.id || !want.has(c.dataset.id)) c.remove();
   let prev = null;
@@ -334,17 +367,23 @@ function renderDuty() {
       ${d.operators.map((o) => `<button onclick="setOperator('${o.name}')" style="margin-right:8px">${esc(o.label)}</button>`).join('')}`;
     return;
   }
-  const dot = (p) => !p.alive ? '⚫ 꺼짐' : p.away ? '🟡 부재' : (d.dutyName === p.name || (d.active && p.name === d.me)) ? '🟢 당번' : '⚪ 대기';
+  const probs = S.problems || [];
   const peers = d.peers.filter((p) => !p.name.startsWith('미지정') || p.alive);
+  const dot = (p) => !p.alive ? '⚫ 꺼짐' : p.away ? '🟡 부재' : (d.dutyName === p.name || (d.active && p.name === d.me)) ? '🟢 당번' : '⚪ 대기';
   const why = { nodrive: '공유 드라이브(G:)를 찾지 못해 쉬고 있어요. 구글 드라이브가 켜져 있는지 확인해 주세요.', starting: '켜진 직후라 다른 PC 상태를 확인하는 중이에요 (1~2분).', waiting: `${esc(d.dutyLabel)} PC가 하던 일을 끝내면 이 PC가 이어받아요.`, sync: '앞 당번 PC의 처리 기록이 구글 드라이브로 넘어오길 기다리는 중이에요 (보통 1~2분).', away: '모든 PC가 부재예요. 누군가 부재를 풀어야 처리가 돼요.' };
-  box.style.borderLeft = `6px solid ${d.active ? '#2563eb' : '#94a3b8'}`;
-  box.innerHTML = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      <div style="font-size:16px"><b>${d.active ? `🔵 이 PC(${esc(d.meLabel)})가 당번이에요` : `이 PC(${esc(d.meLabel)})는 대기 중 · 당번: ${esc(d.dutyLabel || '없음')}`}</b></div>
-      <span style="flex:1"></span>
-      ${d.shared ? `<button onclick="setAway(${!d.away})">${d.away ? '부재 해제' : '부재 설정'}</button>
-      ${d.active ? (d.takeover ? `<button onclick="setTakeover(false)">맡기 해제 (원래 순서로)</button>` : '') : `<button onclick="setTakeover(true)">지금 내가 맡기</button>`}` : ''}</div>
-    <div class="muted" style="margin-top:4px">${why[d.reason] || (d.active ? '새 문의 확인·구글챗 등록·답변 진행을 이 PC가 해요. 다른 PC는 화면만 같이 봐요.' : '처리는 당번 PC가 해요. 이 화면은 같이 볼 수만 있어요. 당번 PC가 꺼지면 순서대로 자동으로 이어받아요.')}</div>
-    ${d.shared ? `<div class="muted" style="margin-top:4px">순서: ${d.operators.map((o) => esc(o.label)).join(' → ')} · ${peers.map((p) => `${esc(p.label)} ${dot(p)}`).join(' · ')}</div>` : ''}`;
+  const doing = S.nowDoing || (S.scanning ? '새 문의 확인 중' : S.tracking ? '답변 진행 확인 중' : '쉬는 중');
+  const light = probs.length ? '🔴' : !d.shared ? '🟢' : d.away || why[d.reason] ? '🟡' : '🟢';
+  const head = !d.shared ? '이 PC가 처리해요' : d.active ? `<b>이 PC(${esc(d.meLabel)})가 당번</b>` : `<b>당번 ${esc(d.dutyLabel || '없음')}</b> · 이 PC(${esc(d.meLabel)}) ${d.away ? '부재' : '대기'}`;
+  box.style.borderLeft = `6px solid ${probs.length ? '#dc2626' : d.active || !d.shared ? '#16a34a' : '#94a3b8'}`;
+  box.title = '누르면 자세히 보기';
+  box.innerHTML = `<span style="font-size:15px">${light} ${head}</span>
+    <span class="muted">${probs.length ? '<b style="color:var(--err)">확인이 필요해요 (아래 빨간 상자)</b>' : esc(doing)} · 새 문의 ${hm(S.lastScan)} · 답변 진행 ${hm(S.lastTrack)} · 다음 배정 ${esc(S.nextLawyer)} 변호사님</span>
+    <span style="flex:1"></span>
+    ${d.shared ? `<button onclick="setAway(${!d.away})">${d.away ? '부재 해제' : '부재'}</button>
+    ${d.active ? (d.takeover ? `<button onclick="setTakeover(false)">맡기 해제</button>` : '') : `<button onclick="setTakeover(true)">지금 내가 맡기</button>`}` : ''}
+    ${why[d.reason] ? `<div style="width:100%;color:var(--warn);font-size:13px">${why[d.reason]}</div>` : ''}
+    <div class="more muted">${d.active ? '새 문의 확인·구글챗 등록·답변 진행을 이 PC가 해요. 다른 PC는 화면만 같이 봐요.' : d.shared ? '처리는 당번 PC가 해요. 이 화면은 같이 볼 수만 있어요. 당번 PC가 꺼지면 순서대로 자동으로 이어받아요.' : ''}
+      ${d.shared ? `<br>순서: ${d.operators.map((o) => esc(o.label)).join(' → ')} · ${peers.map((p) => `${esc(p.label)} ${dot(p)}`).join(' · ')}` : ''}</div>`;
 }
 async function dutyPost(body, msg) { try { await api('/api/duty', body); if (msg) toast(msg); } catch (e) { toast(e.message, true); } refresh(); }
 async function setOperator(name) { if (await ask(`이 PC 담당자를 "${name}"(으)로 정할까요?`)) dutyPost({ operator: name }, '담당자를 정했어요. 1~2분 안에 당번을 확인해요.'); }
@@ -354,13 +393,6 @@ async function setTakeover(on) { if (await ask(on ? '이 PC가 지금 당번을 
 const hm = (iso) => iso ? new Date(iso).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '-';
 function renderHealth() {
   const probs = S.problems || [];
-  const doing = S.nowDoing || (S.scanning ? '새 문의 확인 중' : S.tracking ? '답변 진행 확인 중' : '');
-  const ok = !probs.length;
-  document.getElementById('health').style.borderLeft = `6px solid ${ok ? '#16a34a' : '#dc2626'}`;
-  const standby = S.duty && !S.duty.active;
-  document.getElementById('health').innerHTML = `<div style="font-size:16px"><b>${ok ? (standby ? `🟢 당번 PC 정상 작동 중` : '🟢 정상 작동 중') : '🔴 확인이 필요해요 (아래 빨간 상자)'}</b></div>
-    <div class="muted" style="margin-top:4px">지금: ${esc(doing || '쉬는 중 · 2분마다 저절로 확인해요')}</div>
-    <div class="muted">새 문의 마지막 확인 ${hm(S.lastScan)} · 답변 진행 마지막 확인 ${hm(S.lastTrack)} · 다음 순번 ${esc(S.nextLawyer)} 변호사님</div>`;
   document.getElementById('problems').innerHTML = probs.map((p) => `<div class="card" style="border:2px solid #dc2626;background:#fef2f2">
     <div style="font-size:16px"><b>⚠ ${esc(p.title)}</b> <span class="muted">(${hm(p.since)}부터)</span></div>
     <div style="margin-top:6px"><b>원인</b> ${esc(p.cause)}</div>
@@ -407,11 +439,13 @@ function render() {
   renderSettings();
   renderReviewWait();
   renderHealth();
-  const meta = `다음 순번: ${S.nextLawyer} 변호사` + (S.lastScan ? ` · 마지막 확인 ${new Date(S.lastScan).toLocaleTimeString('ko-KR')}` : '');
-  document.getElementById('meta').textContent = meta;
   document.getElementById('scanBtn').disabled = S.scanning;
   document.getElementById('scanBtn').textContent = S.scanning ? '확인 중…' : '새 문의 확인';
-  document.getElementById('status').innerHTML = (S.lastError ? `<div class="err">${esc(S.lastError)}</div>` : '') + (S.progress.length ? esc(S.progress.slice(-3).join('  ›  ')) : '[새 문의 확인]을 눌러 시작하세요.');
+  // 진행 상황 줄은 확인 중이거나 오류가 있을 때만
+  const stEl = document.getElementById('status');
+  const busy = (S.scanning || S.tracking) && S.progress.length;
+  stEl.style.display = S.lastError || busy ? '' : 'none';
+  stEl.innerHTML = (S.lastError ? `<div class="err">${esc(S.lastError)}</div>` : '') + (busy ? esc(S.progress.slice(-3).join('  ›  ')) : '');
 
   // 대기 PC에서 [확인함]을 누른 것은 당번 PC가 반영할 때까지(최대 5분) 감춰 둠
   const fu = S.items.filter((i) => i.followup && !(ackPending[i.id] > Date.now() - 300000));
@@ -421,10 +455,12 @@ function render() {
 
   const pend = S.items.filter((i) => ['new', 'ready', 'error'].includes(i.state)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
   // 수정 중인 카드는 유지
-  keepRender(document.getElementById('pending'), pend, pendingCard, '처리할 새 문의가 없습니다.');
+  keepRender(document.getElementById('pending'), pend, pendingCard);
+  document.getElementById('pendCnt').textContent = pend.length ? `${pend.length}건` : '· 없음';
 
   const tr = S.items.filter((i) => i.trackView && i.track.stage !== 'finished').sort((a, b) => (b.trackView.action - a.trackView.action) || a.deadline.localeCompare(b.deadline));
-  keepRender(document.getElementById('tracks'), tr, trackCard, '진행 중인 답변이 없습니다.');
+  keepRender(document.getElementById('tracks'), tr, trackCard);
+  document.getElementById('trackCnt').textContent = tr.length ? `${tr.length}건` : '· 없음';
   document.getElementById('trackMeta').textContent = S.tracking ? '확인 중…' : S.lastTrack ? `마지막 확인 ${new Date(S.lastTrack).toLocaleTimeString('ko-KR')}` : '곧 확인합니다';
   document.getElementById('trackBtn').disabled = S.tracking;
   for (const id of [...editing]) if (!document.querySelector(`.card[data-id="${id}"]`)) editing.delete(id);
@@ -432,11 +468,12 @@ function render() {
   // 최근 처리 내역은 하루(24시간) 안에 끝난 것만 (그 이전 기록은 로톡에 남아 있음)
   const dayAgo = new Date(Date.now() - 86400000).toISOString();
   const done = S.items.filter((i) => ['done', 'skipped'].includes(i.state) && (i.track?.finishedAt || i.doneAt || i.receivedAt) >= dayAgo).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
-  document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="empty">최근 24시간 동안 처리한 문의가 없습니다.</div>`;
+  document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="muted">최근 24시간 동안 처리한 문의가 없습니다.</div>`;
+  document.getElementById('doneCnt').textContent = `— 최근 24시간 ${done.length}건`;
 }
 
 async function refresh() {
-  try { S = await api('/api/state'); render(); } catch (e) { document.getElementById('status').innerHTML = `<div class="err">프로그램 연결이 끊겼습니다. 실행 창이 켜져 있는지 확인하세요.</div>`; }
+  try { S = await api('/api/state'); render(); } catch (e) { const st = document.getElementById('status'); st.style.display = ''; st.innerHTML = `<div class="err">프로그램 연결이 끊겼습니다. 법승도우미에서 로톡 빠른문의 스위치가 켜져 있는지 확인하세요.</div>`; }
 }
 
 function read(id) {
