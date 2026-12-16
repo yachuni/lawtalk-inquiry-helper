@@ -23,7 +23,7 @@ export const myName = () => readOp().operator || null;
 export const me = () => myName() || `미지정-${hostname()}`;
 export function label(name) {
   const o = operators().find((x) => x.name === name);
-  return o ? `${o.name} ${o.title}` : name?.startsWith('미지정') ? '담당자 미지정 PC' : name || '';
+  return o ? `${o.name} ${o.title}` : name?.startsWith('미지정') ? '담당자 미지정' : name || '';
 }
 export function setMyName(name) {
   if (!operators().some((o) => o.name === name)) throw new Error('담당자를 찾을 수 없습니다.');
