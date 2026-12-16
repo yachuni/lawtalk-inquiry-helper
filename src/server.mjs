@@ -7,6 +7,8 @@ import { ROOT, loadConfig } from './paths.mjs';
 import { ensureChrome, getPage } from './browser.mjs';
 import * as core from './core.mjs';
 import * as fu from './followup.mjs';
+import * as duty from './duty.mjs';
+import * as store from './store.mjs';
 import { checkForUpdate } from './update.mjs';
 
 const cfg = loadConfig();
@@ -59,9 +61,28 @@ function fullState() {
   s.reviewerName = cfg.reviewer.name;
   s.tracking = fu.isBusy();
   s.lastTrack = fu.lastTrackAt();
+  s.duty = duty.view();
+  if (!s.duty.active && s.duty.dutyPeer) {
+    // 대기 PC 화면: 당번 PC가 알려 준 상태로
+    const p = s.duty.dutyPeer;
+    Object.assign(s, { lastScan: p.lastScan || null, lastTrack: p.lastTrack || null, nowDoing: p.nowDoing || '', scanning: false, tracking: false });
+    s.problems = (p.problemsFull || []).map((x) => ({ ...x, title: `당번 PC(${s.duty.dutyLabel}): ${x.title}` }));
+  }
   return s;
 }
 function hubStatus() {
+  const dv = duty.view();
+  if (!dv.active) {
+    // 대기 PC: 당번이 누구인지만
+    const badges = [];
+    if (!dv.myName && dv.shared) badges.push({ text: '이 PC 담당자를 골라 주세요 ([화면 보기])', cls: 'warn' });
+    if (dv.reason === 'nodrive') badges.push({ text: '공유 드라이브(G:)를 찾지 못해 쉬는 중', cls: 'warn' });
+    else if (dv.reason === 'starting') badges.push({ text: '당번 확인 중…' });
+    else if (dv.away) badges.push({ text: '부재 설정됨 · 다른 PC가 처리', cls: 'ok' });
+    else badges.push({ text: `대기 중 · 당번 ${dv.dutyLabel || '없음'}`, cls: dv.dutyLabel ? 'ok' : 'warn' });
+    if (dv.dutyPeer?.problems?.length) badges.push({ text: `당번 PC: ${dv.dutyPeer.problems[0]}`, cls: 'warn' });
+    return { version: VERSION, idle: !busy(), pending: 0, badges };
+  }
   const items = Object.values(core.snapshot().items);
   const todo = items.filter((i) => fu.needsAction(i)).length;
   const st = core.hubStatus(VERSION, { todo, busy: fu.isBusy() });
@@ -90,6 +111,20 @@ const server = http.createServer(async (req, res) => {
     const m = url.pathname.match(/^\/api\/items\/([\w-]+)\/(\w+)$/);
     if (req.method === 'GET' && url.pathname === '/') return send(res, 200, html(), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url.pathname === '/api/state') return send(res, 200, fullState());
+    // 당번 정하기: 이 PC 담당자, 부재, 지금 내가 맡기
+    if (req.method === 'POST' && url.pathname === '/api/duty') {
+      const b = await readBody(req);
+      if (b.operator) duty.setMyName(b.operator);
+      if ('away' in b) duty.setAway(b.away);
+      if ('takeover' in b) { duty.setTakeover(b.takeover); if (b.takeover) duty.setAway(false); }
+      dutyTick();
+      return send(res, 200, { ok: true, duty: duty.view() });
+    }
+    // 처리 동작은 당번 PC에서만 (두 PC가 같은 문의를 처리하지 않게)
+    if (req.method === 'POST' && (m || ['/api/track', '/api/scan'].includes(url.pathname)) && !duty.isActive()) {
+      const dv = duty.view();
+      return send(res, 409, { error: dv.dutyLabel ? `지금 당번은 ${dv.dutyLabel} PC입니다. 처리는 당번 PC에서 해 주세요. (급하면 위쪽 [지금 내가 맡기])` : '이 PC는 지금 당번이 아닙니다. 위쪽 당번 상자를 확인해 주세요.' });
+    }
     if (req.method === 'POST' && url.pathname === '/api/track') { fu.trackAll(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/settings') { core.saveSettings(await readBody(req)); return send(res, 200, { ok: true }); }
@@ -103,6 +138,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && (url.pathname === '/api/shutdown' || url.pathname === '/api/quit')) {
       send(res, 200, { ok: true });
+      duty.stop();
       setTimeout(() => process.exit(0), 300);
       return;
     }
@@ -111,6 +147,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       if (action === 'approve') return send(res, 200, { ok: true, messages: await core.approve(id, body) });
       if (action === 'skip') { core.skip(id); return send(res, 200, { ok: true }); }
+      if (action === 'unfilter') return send(res, 200, { ok: true, messages: await core.unfilter(id) });
       if (action === 'regen') { await core.regenerate(id); return send(res, 200, { ok: true }); }
       if (action === 'followup') { core.dismissFollowup(id); return send(res, 200, { ok: true }); }
       // 4·5단계 (답변 진행)
@@ -150,18 +187,21 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
   console.log(`로톡 빠른문의 도우미 실행 중: ${appUrl}`);
   startTray();
   try {
-    await ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl]);
+    // 3대 운영(공유 폴더 있음)에서 법승도우미가 켠 경우: 크롬은 당번이 됐을 때만 엶 (대기 PC는 [화면 보기]를 눌러야 열림)
+    if (!(MANAGED && duty.sharedDir())) await ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl]);
     if (!MANAGED) await focusApp();
-    core.scan();
   } catch (e) {
     console.error('크롬 시작 실패:', e.message);
   }
   // 답변 진행 상황(스레드) 확인: 처음 1분 뒤, 그 뒤 trackMinutes 마다 (새 문의 확인 중이면 다음으로)
   // 두 확인은 같은 구글챗 화면을 쓰므로 서로 겹치지 않게 (하나가 돌고 있으면 이번 차례는 건너뜀), 시작 시점도 30초 어긋나게
-  const track = () => { if (!core.isBusy()) fu.trackAll().catch((e) => console.error('진행 확인 실패:', e.message)); };
-  setTimeout(() => { track(); setInterval(track, (cfg.trackMinutes || 10) * 60 * 1000); }, 30 * 1000);
+  // 당번 PC만 일함 (30초마다 당번 확인·신호)
+  setInterval(dutyTick, 30 * 1000);
+  setTimeout(dutyTick, 95 * 1000);
+  const track = () => { if (duty.isActive() && !core.isBusy()) fu.trackAll().catch((e) => console.error('진행 확인 실패:', e.message)); };
+  setTimeout(() => { track(); setInterval(track, (cfg.trackMinutes || 10) * 60 * 1000); }, 130 * 1000);
   if (cfg.autoScanMinutes > 0) {
-    setInterval(() => { if (!fu.isTracking()) core.scan(); }, cfg.autoScanMinutes * 60 * 1000);
+    setInterval(() => { if (duty.isActive() && !fu.isTracking()) core.scan(); }, cfg.autoScanMinutes * 60 * 1000);
     console.log(`${cfg.autoScanMinutes}분마다 새 문의를 자동 확인합니다.`);
   }
   // 30분마다 GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
@@ -175,8 +215,31 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
   }, 30 * 60 * 1000);
 });
 
+// 당번 확인: 이번에 당번이 되면 바로 새 문의 확인, 당번이 아니게 되면 하던 일만 끝내고 쉼
+let wasActive = false;
+function dutyTick() {
+  let rev = 0;
+  try { rev = store.load().rev || 0; } catch {}
+  const dec = duty.decide(rev);
+  if (dec.active && !wasActive) {
+    if (duty.seedShared()) console.log('이 PC의 처리 상태를 공유 폴더로 옮겼습니다.');
+    if (dec.reason !== 'legacy') core.logEvent(`${duty.label(duty.me())} PC가 당번을 맡았어요`, 'info');
+    ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl])
+      .catch((e) => console.error('크롬 시작 실패:', e.message))
+      .then(() => setTimeout(() => { if (duty.isActive() && !busy()) core.scan(); }, 2000));
+  }
+  if (!dec.active && wasActive && dec.reason !== 'nodrive') console.log('당번이 바뀌어 쉽니다:', dec.duty);
+  wasActive = dec.active;
+  const s = core.snapshot();
+  duty.beat(dec.active || busy(), {
+    version: VERSION, stateRev: rev, lastScan: s.lastScan, lastTrack: fu.lastTrackAt(), nowDoing: s.nowDoing,
+    problems: s.problems.map((p) => p.title), problemsFull: s.problems,
+  });
+}
+
 function restartSelf() {
   server.close();
+  duty.stop();
   if (MANAGED) {
     // 법승도우미가 '저절로 멈춤'으로 보고 5초 뒤 새 버전으로 다시 켠다
     setTimeout(() => process.exit(75), 500);

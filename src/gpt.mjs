@@ -46,11 +46,13 @@ const classifySchema = {
   type: 'object',
   properties: {
     category: { type: 'string', enum: ['A', 'B', 'C'] },
+    filter: { type: 'string', enum: ['none', '서면작성', '실행요구'] },
+    filterReason: { type: 'string' },
     fields: { type: 'array', items: { type: 'string' } },
     reason: { type: 'string' },
     summary: { type: 'string' },
   },
-  required: ['category', 'fields', 'reason', 'summary'],
+  required: ['category', 'filter', 'filterReason', 'fields', 'reason', 'summary'],
   additionalProperties: false,
 };
 
@@ -67,6 +69,15 @@ export async function draftWeekendMessage(clientName, content, kind = '주말') 
   const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
   const file = kind === '공휴일' ? '공휴일안내고정문구.txt' : '주말안내고정문구.txt';
   const fixed = readFileSync(join(TEMPLATE_DIR, file), 'utf8').replace(/\r\n/g, '\n').trim();
+  return `${greeting.trim()}\n\n${fixed}`;
+}
+
+// 거름(서면 작성 요청·실행 요구): 공감 인사 + 거름 안내 고정 문구 그대로 (변호사님께 전달 안 함)
+export async function draftFilterMessage(clientName, content) {
+  const cfg = loadConfig();
+  const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
+  const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
+  const fixed = readFileSync(join(TEMPLATE_DIR, '거름안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
   return `${greeting.trim()}\n\n${fixed}`;
 }
 

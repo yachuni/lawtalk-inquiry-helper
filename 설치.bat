@@ -39,7 +39,7 @@ if errorlevel 1 (
 
 echo.
 echo [3/4] GPT(ChatGPT) 로그인
-echo  - 곧 브라우저가 열립니다. 성지현 팀장님 ChatGPT 계정으로 로그인해 주세요.
+echo  - 곧 브라우저가 열립니다. 회생팀 공용 ChatGPT 계정으로 로그인해 주세요.
 echo  - "Sign in with ChatGPT" 를 선택하세요.
 node node_modules\@openai\codex\bin\codex.js login status >nul 2>nul
 if errorlevel 1 (
@@ -51,8 +51,8 @@ if errorlevel 1 (
 echo.
 echo [4/4] 전용 크롬 첫 로그인
 echo  - 프로그램 전용 크롬 창이 열립니다. 아래 두 곳에 로그인해 주세요.
-echo    1) 로톡 매니저 (로톡 변호사 계정)
-echo    2) 구글챗 (성지현 팀장님 구글 계정)
+echo    1) 로톡 매니저 (대표님 로톡 계정)
+echo    2) 구글챗 (이 PC 담당자 본인의 사무실 구글 계정)
 echo  - 두 곳 모두 로그인했으면 크롬 창을 닫아도 됩니다. 로그인은 저장됩니다.
 set "CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe"
 if not exist "%CHROME%" set "CHROME=C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"

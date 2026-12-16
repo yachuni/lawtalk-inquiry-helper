@@ -3,7 +3,8 @@ import * as lawtalk from './lawtalk.mjs';
 import * as gchat from './gchat.mjs';
 import * as gpt from './gpt.mjs';
 import * as store from './store.mjs';
-import { loadConfig, DATA_DIR } from './paths.mjs';
+import { loadConfig } from './paths.mjs';
+import * as duty from './duty.mjs';
 import { readFileSync, appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -69,7 +70,7 @@ export const PROBLEM_GUIDE = {
     title: '구글 로그인이 풀렸어요',
     solved: '구글 로그인 다시 됨',
     cause: '회사 구글 계정은 보안 설정 때문에 하루 1~2번 저절로 로그아웃돼요. 프로그램 고장이 아니에요.',
-    fix: ['작업 표시줄에서 전용 크롬 창(로톡·구글챗이 열린 크롬)을 엽니다.', '구글챗 탭에서 성지현 팀장님 계정으로 다시 로그인합니다.', '끝! 2분 안에 밀린 일을 자동으로 이어서 합니다. 이 빨간 상자가 사라지면 정상이에요.'],
+    fix: ['작업 표시줄에서 전용 크롬 창(로톡·구글챗이 열린 크롬)을 엽니다.', '구글챗 탭에서 이 PC 담당자의 사무실 구글 계정으로 다시 로그인합니다.', '끝! 2분 안에 밀린 일을 자동으로 이어서 합니다. 이 빨간 상자가 사라지면 정상이에요.'],
   },
   lawtalk: {
     title: '로톡 로그인이 풀렸어요',
@@ -116,31 +117,29 @@ function problemFrom(msg) {
 export function noteFailure(msg) { const p = problemFrom(msg); if (p) setProblem(p); return !!p; }
 
 // ---------- 활동 기록 (팀장님이 프로그램이 뭘 했는지 볼 수 있게) ----------
-const EVENT_FILE = join(DATA_DIR, '활동기록.txt');
-const events = (() => {
+// 3대 운영: 공유 폴더의 활동기록.txt 를 다 같이 봄 (쓰는 건 당번만)
+const eventFile = () => join(duty.stateDir(), '활동기록.txt');
+function readEvents() {
   try {
-    return readFileSync(EVENT_FILE, 'utf8').trim().split('\n').slice(-200).map((l) => { const [at, kind, ...r] = l.split('\t'); return { at, kind, text: r.join('\t') }; }).filter((e) => e.text);
+    return readFileSync(eventFile(), 'utf8').trim().split('\n').slice(-300).map((l) => { const [at, kind, ...r] = l.split('\t'); return { at, kind, text: r.join('\t') }; }).filter((e) => e.text);
   } catch { return []; }
-})();
+}
 // 활동 기록은 하루(24시간)만 보관
 const DAY = 86400000;
 const dayAgo = () => new Date(Date.now() - DAY).toISOString();
 let lastTrim = 0;
 function trimEvents() {
   const cut = dayAgo();
-  while (events.length && events[0].at < cut) events.shift();
-  if (Date.now() - lastTrim < 3600000) return;
+  if (!duty.isActive() || Date.now() - lastTrim < 3600000) return;
   lastTrim = Date.now();
   try {
-    const lines = readFileSync(EVENT_FILE, 'utf8').split('\n').filter((l) => l && l.split('\t')[0] >= cut);
-    writeFileSync(EVENT_FILE, lines.length ? lines.join('\n') + '\n' : '', 'utf8');
+    const lines = readFileSync(eventFile(), 'utf8').split('\n').filter((l) => l && l.split('\t')[0] >= cut);
+    writeFileSync(eventFile(), lines.length ? lines.join('\n') + '\n' : '', 'utf8');
   } catch {}
 }
 export function logEvent(text, kind = 'info') {
   const e = { at: new Date().toISOString(), kind, text };
-  events.push(e);
-  if (events.length > 200) events.shift();
-  try { appendFileSync(EVENT_FILE, `${e.at}\t${kind}\t${text.replace(/\n/g, ' ')}\n`, 'utf8'); } catch {}
+  try { appendFileSync(eventFile(), `${e.at}\t${kind}\t${text.replace(/\n/g, ' ')}\n`, 'utf8'); } catch {}
   trimEvents();
 }
 let nowDoing = '';
@@ -206,7 +205,7 @@ export function snapshot() {
   });
   items.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return {
-    scanning, lastScan, lastError, progress: progress.slice(-8), nowDoing, events: (trimEvents(), events.slice().reverse()),
+    scanning, lastScan, lastError, progress: progress.slice(-8), nowDoing, events: (trimEvents(), readEvents().filter((e) => e.at >= dayAgo()).reverse()),
     nextLawyer: order.length ? cfg.lawyers[order[0]].name : '(모두 빠짐)',
     lawyers: cfg.lawyers.map((l) => l.name),
     absent: st.absent || [], holidays: st.holidays || [], problems: listProblems(),
@@ -279,8 +278,12 @@ export async function scan() {
         note(`${name} 분류 중 (GPT)`);
         const cls = await gpt.classify(name, content);
         Object.assign(item, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
+        if (cls.filter && cls.filter !== 'none' && !item.weekend && loadConfig().filterQuestions !== false) { item.filter = cls.filter; item.filterReason = cls.filterReason; }
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
-        if (item.weekend) {
+        if (item.filter) {
+          note(`${name} 거름 후보(${item.filter}) → 안내 문구 작성 중 (GPT)`);
+          item.message = await gpt.draftFilterMessage(name, content);
+        } else if (item.weekend) {
           note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftWeekendMessage(name, content, item.offKind);
         } else if (cls.category !== 'A') {
@@ -289,7 +292,7 @@ export async function scan() {
         }
         item.state = 'ready';
         clearProblem('gpt');
-        logEvent(`새 문의: ${name} → ${item.weekend ? `${item.offKind} 접수` : `${cls.category}유형`} (${(cls.fields || []).join('·') || '분류 완료'})`);
+        logEvent(item.filter ? `새 문의: ${name} → 거름 후보 (${item.filter}) — 당번이 확인 후 [거름 안내 보내기] 또는 [변호사님께 전달]` : `새 문의: ${name} → ${item.weekend ? `${item.offKind} 접수` : `${cls.category}유형`} (${(cls.fields || []).join('·') || '분류 완료'})`, item.filter ? 'warn' : 'info');
       } catch (e) {
         item.state = 'error';
         item.error = e.message;
@@ -338,6 +341,7 @@ export async function scan() {
 // ---------- 자동 진행 ----------
 // config.autoApprove (기본 켜짐). 한 문의당 한 번만 시도하고, 실패하거나 확인이 필요하면 승인 화면에 남김.
 export function autoBlock(it, cfg = loadConfig()) {
+  if (it.filter) return `거름 후보 (${it.filter}: ${it.filterReason || ''}) — 확인 후 [거름 안내 보내기] 또는 [변호사님께 전달]을 눌러 주세요`;
   if ((it.dupNotes || []).length) return `중복 의심 (${it.dupNotes.join(' / ')})`;
   if (!it.category) return '분류 안 됨';
   const minLeft = cfg.autoMinHoursLeft ?? 12;
@@ -348,6 +352,24 @@ export function autoBlock(it, cfg = loadConfig()) {
   }
   return null;
 }
+// 거름 후보를 당번이 '변호사님께 전달'로 바꿈 → 중간 안내 문구를 새로 쓰고 바로 자동 진행 (순번 배정·스페이스 등록)
+export async function unfilter(id) {
+  let st = store.load();
+  let it = st.items[id];
+  if (!it || it.state === 'done') throw new Error('이미 처리된 문의입니다.');
+  const was = it.filter;
+  const msg = await gpt.draftInterimMessage(it.client, it.content, it.later);
+  st = store.load(); it = st.items[id];
+  it.message = msg;
+  it.filterOverridden = was; delete it.filter; delete it.filterReason;
+  delete it.autoTried; delete it.autoHeld; it.autoEligible = true;
+  if (it.message) it.state = 'ready';
+  store.save(st);
+  logEvent(`${it.client}: 거름 후보였지만 당번이 '변호사님께 전달'로 바꿈`, 'info');
+  const r = await autoProcess();
+  return r.done.length ? r.done : r.held.length ? r.held : ['변호사님께 전달하도록 바꿨습니다.'];
+}
+
 async function autoProcess() {
   const cfg = loadConfig();
   const res = { done: [], held: [] };
@@ -384,8 +406,8 @@ async function autoProcess() {
       st = store.load();
       st.items[id].auto = true;
       store.save(st);
-      res.done.push(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (팀장님 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
-      logEvent(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 메시지 보냄 (스페이스에는 안 올림)` : it.category === 'A' ? `${it.client}: A유형 → 팀장님 직접 답변 (답변 초안은 [답변 진행]에)` : `${it.client}: 구글챗에 @${lawyer} 변호사님 태그로 올림 + 로톡 중간 안내 보냄`, 'ok');
+      res.done.push(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 발송` : it.category === 'A' ? `${it.client}: A유형 (당번 직접 답변)` : `${it.client} → ${lawyer} 변호사 배정·안내 완료`);
+      logEvent(it.weekend ? `${it.client}: ${it.offKind || '주말'} 안내 메시지 보냄 (스페이스에는 안 올림)` : it.category === 'A' ? `${it.client}: A유형 → 당번 직접 답변 (답변 초안은 [답변 진행]에)` : `${it.client}: 구글챗에 @${lawyer} 변호사님 태그로 올림 + 로톡 중간 안내 보냄`, 'ok');
     } catch (e) {
       if (noteFailure(e.message) && isLogin(e.message)) {
         // 로그인 풀림: 다시 로그인하면 다음 확인 때 남은 단계부터 자동으로 이어서
@@ -446,6 +468,24 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   it.category = category || it.category;
   const result = [];
 
+  // 거름(서면 작성 요청·실행 요구): 변호사님께 전달하지 않고 안내 메시지만 (당번이 확인 후)
+  if (it.filter) {
+    if (message) it.message = message;
+    if (!it.messaged) {
+      if (!it.message?.trim()) throw new Error('거름 안내 문구가 비어 있습니다. [문구 다시 쓰기]를 누르거나 직접 입력해 주세요.');
+      await lawtalk.sendMessage(id, it.message);
+      it.messaged = new Date().toISOString();
+    }
+    it.state = 'done';
+    it.doneAt = new Date().toISOString();
+    it.lawyer = `거름 (${it.filter}, 안내만)`;
+    delete it.autoHeld;
+    store.save(st);
+    store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `거름: ${it.filterReason || ''}` });
+    logEvent(`${it.client}: 거름 안내 메시지 보냄 (${it.filter}, 변호사님께 전달 안 함)`, 'ok');
+    return ['거름 안내 메시지를 로톡에 보냈습니다. (변호사님께 전달 안 함)'];
+  }
+
   // 주말 접수: 스페이스 등록·배정 없이 주말 안내 메시지만
   if (it.weekend) {
     if (message) it.message = message;
@@ -465,11 +505,11 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   if (it.category === 'A') {
     it.state = 'done';
     it.doneAt = new Date().toISOString();
-    it.lawyer = '성지현 팀장(직접 답변)';
+    it.lawyer = `${duty.myName() ? duty.label(duty.myName()) : '당번'} (직접 답변)`;
     it.track = { stage: 'drafting' }; // 답변 초안은 진행 확인 때 GPT가 만듦
     store.save(st);
     store.log({ at: fmtKst(it.doneAt), client: it.client, category: 'A', fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: '-', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: it.reason });
-    return ['A유형: 팀장님 직접 답변 대상으로 기록했습니다. 잠시 뒤 아래 [답변 진행]에 답변 초안이 준비됩니다.'];
+    return ['A유형: 당번 직접 답변 대상으로 기록했습니다. 잠시 뒤 아래 [답변 진행]에 답변 초안이 준비됩니다.'];
   }
 
   const lw = cfg.lawyers.find((l) => l.name === lawyer);
@@ -530,7 +570,8 @@ export async function regenerate(id) {
       Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
     }
-    if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind);
+    if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content);
+    else if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind);
     else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content, it.later);
     it.state = 'ready';
     delete it.error;

@@ -57,5 +57,20 @@
   "weekendNotice": true,
   "autoApprove": true,
   "autoReview": true,
-  "autoPublish": true
+  "autoPublish": true,
+  "operators": [
+    {
+      "name": "이지선",
+      "title": "대리"
+    },
+    {
+      "name": "이승철",
+      "title": "차장"
+    },
+    {
+      "name": "성지현",
+      "title": "팀장"
+    }
+  ],
+  "filterQuestions": true
 }
