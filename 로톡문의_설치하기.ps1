@@ -38,7 +38,10 @@ if (-not (Test-Path (Join-Path $dest '.git'))) {
   Write-Host '프로그램 받는 중...'
   $env:GIT_TERMINAL_PROMPT = '0'
   New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
-  git clone https://github.com/yachuni/lawtalk-inquiry-helper.git "$dest"
+  # git 은 진행 안내를 오류 출력으로 내보내므로 잠시 '멈춤'을 끔
+  $ErrorActionPreference = 'Continue'
+  git clone https://github.com/yachuni/lawtalk-inquiry-helper.git "$dest" 2>&1 | Out-Host
+  $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { Write-Host '받기에 실패했습니다. 인터넷 연결을 확인하고 다시 실행해 주세요.' -ForegroundColor Red; exit 1 }
 }
 
