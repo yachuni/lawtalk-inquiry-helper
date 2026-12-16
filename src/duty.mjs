@@ -1,11 +1,11 @@
 // 3대 운영: 한 번에 한 PC(당번)만 일한다.
 // - 회생팀 공유 드라이브(G:)의 법승도우미\로톡문의_공용 폴더를 함께 씀
 //   · 당번확인\<이름>.json : PC마다 30초마다 "살아 있음" 신호 (각자 자기 파일만 씀 → 서로 덮어쓰지 않음)
-//   · state.json·처리기록.csv·활동기록.txt : 처리 상태 (당번만 씀, 나머지는 읽기만)
+//   · state.json·활동기록.txt : 처리 상태 (끝난 문의는 하루 뒤 내용 지움) (당번만 씀, 나머지는 읽기만)
 // - 당번: 신호가 살아 있고 [부재]가 아닌 PC 중 [지금 내가 맡기]를 가장 최근에 누른 PC, 없으면 config.operators 순서
 //   (이지선 대리 → 이승철 차장 → 성지현 팀장). 담당자를 아직 안 고른 PC는 맨 뒤.
 // - 넘겨받을 PC는 앞 당번이 "일 안 함"을 알릴 때까지(또는 신호가 10분 끊길 때까지) 기다림 → 두 PC가 같이 일하지 않음
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, copyFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, renameSync, copyFileSync, statSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { hostname } from 'node:os';
 import { DATA_DIR, loadConfig } from './paths.mjs';
@@ -115,6 +115,33 @@ export function beat(working, status = {}) {
   try { writeFileSync(f + '.tmp', JSON.stringify(body, null, 2), 'utf8'); renameSync(f + '.tmp', f); } catch {}
 }
 
+// 대기 PC → 당번 PC 부탁 (공유 폴더 요청\). 당번이 30초 안에 처리하고 지움
+export function request(body) {
+  const d = sharedDir();
+  if (!d) throw new Error('공유 드라이브를 찾지 못했어요.');
+  mkdirSync(join(d, '요청'), { recursive: true });
+  writeFileSync(join(d, '요청', `${me()}-${Date.now()}.json`), JSON.stringify({ ...body, by: me(), at: new Date().toISOString() }), 'utf8');
+}
+export function takeRequests() {
+  const d = sharedDir();
+  if (!d || !existsSync(join(d, '요청'))) return [];
+  const out = [];
+  for (const f of readdirSync(join(d, '요청'))) {
+    const p = join(d, '요청', f);
+    try { out.push(JSON.parse(readFileSync(p, 'utf8'))); } catch {}
+    try { unlinkSync(p); } catch {}
+  }
+  return out;
+}
+// 공유 폴더를 쓰기 시작하면 이 PC에 남은 예전 처리 기록 사본은 필요 없음 (의뢰인 정보가 쌓이지 않게)
+let cleaned = false;
+export function cleanLocalCopies() {
+  if (cleaned || !sharedDir() || !existsSync(join(sharedDir(), 'state.json'))) return;
+  cleaned = true;
+  for (const f of ['state.json', '처리기록.csv', '활동기록.txt']) try { unlinkSync(join(DATA_DIR, f)); } catch {}
+  try { unlinkSync(join(sharedDir(), '처리기록.csv')); } catch {} // 처리기록.csv 는 더 쓰지 않음 (기록은 로톡에 남음)
+}
+
 // 프로그램을 끌 때: "꺼짐"을 알려 다음 PC가 10분 기다리지 않고 바로 이어받게
 export function stop() {
   const d = sharedDir();
@@ -130,7 +157,7 @@ export function seedShared() {
   const local = join(DATA_DIR, 'state.json');
   if (!existsSync(local) || Date.now() - statSync(local).mtimeMs > 6 * 3600000) return false;
   copyFileSync(local, join(d, 'state.json'));
-  for (const f of ['처리기록.csv', '활동기록.txt']) if (existsSync(join(DATA_DIR, f)) && !existsSync(join(d, f))) copyFileSync(join(DATA_DIR, f), join(d, f));
+  for (const f of ['활동기록.txt']) if (existsSync(join(DATA_DIR, f)) && !existsSync(join(d, f))) copyFileSync(join(DATA_DIR, f), join(d, f));
   return true;
 }
 

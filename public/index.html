@@ -413,10 +413,11 @@ function render() {
   document.getElementById('scanBtn').textContent = S.scanning ? '확인 중…' : '새 문의 확인';
   document.getElementById('status').innerHTML = (S.lastError ? `<div class="err">${esc(S.lastError)}</div>` : '') + (S.progress.length ? esc(S.progress.slice(-3).join('  ›  ')) : '[새 문의 확인]을 눌러 시작하세요.');
 
-  const fu = S.items.filter((i) => i.followup);
+  // 대기 PC에서 [확인함]을 누른 것은 당번 PC가 반영할 때까지(최대 5분) 감춰 둠
+  const fu = S.items.filter((i) => i.followup && !(ackPending[i.id] > Date.now() - 300000));
   document.getElementById('followups').innerHTML = fu.length ? `<h2>의뢰인 추가 메시지</h2>` + fu.map((i) =>
     `<div class="card"><div class="row"><b>${esc(i.client)}</b><span class="muted">이미 처리한 상담에 의뢰인이 메시지를 남겼습니다: "${esc(i.followup.preview)}"</span><span style="flex:1"></span>
-     <button onclick="openChat('${i.id}')">로톡에서 보기</button><button onclick="act('${i.id}','followup')">확인함</button></div></div>`).join('') : '';
+     <button onclick="openChat('${i.id}')">로톡에서 보기</button><button onclick="ackFollowup('${i.id}')">확인함</button></div></div>`).join('') : '';
 
   const pend = S.items.filter((i) => ['new', 'ready', 'error'].includes(i.state)).sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
   // 수정 중인 카드는 유지
@@ -428,7 +429,7 @@ function render() {
   document.getElementById('trackBtn').disabled = S.tracking;
   for (const id of [...editing]) if (!document.querySelector(`.card[data-id="${id}"]`)) editing.delete(id);
 
-  // 최근 처리 내역은 하루(24시간) 안에 끝난 것만 (전체 기록은 data\처리기록.csv)
+  // 최근 처리 내역은 하루(24시간) 안에 끝난 것만 (그 이전 기록은 로톡에 남아 있음)
   const dayAgo = new Date(Date.now() - 86400000).toISOString();
   const done = S.items.filter((i) => ['done', 'skipped'].includes(i.state) && (i.track?.finishedAt || i.doneAt || i.receivedAt) >= dayAgo).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || ''));
   document.getElementById('done').innerHTML = done.length ? done.map(doneCard).join('') : `<div class="empty">최근 24시간 동안 처리한 문의가 없습니다.</div>`;
@@ -509,6 +510,14 @@ async function unfilter(id) {
   if (!(await ask('거름이 아니라 일반 질문으로 보고 변호사님께 전달할까요?\n\n- 중간 안내 문구를 새로 쓰고\n- 순번 변호사님 태그로 스페이스에 등록\n- 로톡에 중간 안내 발송\n\n까지 바로 진행합니다.'))) return;
   toast('변호사님께 전달하는 중입니다. 크롬 창을 건드리지 말고 기다려 주세요…');
   try { const r = await api(`/api/items/${id}/unfilter`, {}); editing.delete(id); toast((r.messages || []).join(' / ') || '완료'); } catch (e) { toast(e.message, true); }
+  refresh();
+}
+const ackPending = {};
+async function ackFollowup(id) {
+  try {
+    const r = await api(`/api/items/${id}/followup`, {});
+    if (r.queued) { ackPending[id] = Date.now(); toast('당번 PC에 전달했어요. 1분쯤 뒤 세 PC 모두에서 사라져요.'); }
+  } catch (e) { toast(e.message, true); }
   refresh();
 }
 async function skip(id) { if (await ask('이 문의를 건너뛸까요?\n(게시·발송 없이 목록에서 내립니다)')) act(id, 'skip'); }

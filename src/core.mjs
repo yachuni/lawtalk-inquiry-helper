@@ -312,11 +312,8 @@ export async function scan() {
         if (cur?.state === 'ready') clearProblem('gpt'); else if (cur?.error) noteFailure(cur.error);
       }
     }
-    // 오래된 기록 정리(30일): 상태 파일이 커져 느려지지 않게. 처리기록.csv는 그대로 보존.
-    const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
-    for (const [k, v] of Object.entries(st.items)) {
-      if (['existing', 'done', 'skipped'].includes(v.state) && (v.doneAt || v.receivedAt) < cutoff) delete st.items[k];
-    }
+    // 끝난 지 하루 지난 문의는 내용을 지움 (공유 드라이브에는 프로그램에 꼭 필요한 것만)
+    pruneOld(st);
     store.save(st);
     lastScan = new Date().toISOString();
     const nNew = fresh.filter((c) => st.items[c.id].state !== 'existing').length;
@@ -368,6 +365,31 @@ export async function unfilter(id) {
   logEvent(`${it.client}: 거름 후보였지만 당번이 '변호사님께 전달'로 바꿈`, 'info');
   const r = await autoProcess();
   return r.done.length ? r.done : r.held.length ? r.held : ['변호사님께 전달하도록 바꿨습니다.'];
+}
+
+// 끝난 문의는 하루 뒤 내용을 모두 지우고 "처리함" 표시(번호)만 남김. 번호까지 지우면 로톡 목록에 다시 보일 때
+// 새 문의로 착각할 수 있어서. 표시는 60일 뒤 지움. (답변·문의 원문은 로톡에 다 남아 있음)
+export function pruneOld(st, now = Date.now()) {
+  const cfg = loadConfig();
+  const day = new Date(now - 86400000).toISOString();
+  const keepMark = new Date(now - 60 * 86400000).toISOString();
+  const trackEnd = (cfg.trackDays || 7) * 86400000;
+  let n = 0;
+  for (const [id, it] of Object.entries(st.items)) {
+    if (it.state === 'existing') {
+      if ((it.receivedAt || '') < keepMark && (it.prunedAt || it.receivedAt || '') < keepMark) delete st.items[id];
+      continue;
+    }
+    const t = it.track;
+    const trackOver = !t || t.stage === 'finished' || t.dismissed || (it.doneAt && now - new Date(it.doneAt).getTime() > trackEnd);
+    const closed = it.state === 'skipped' || (it.state === 'done' && trackOver);
+    const closedAt = t?.finishedAt || it.doneAt || it.receivedAt || '';
+    if (closed && closedAt < day) {
+      st.items[id] = { id, state: 'existing', receivedAt: it.receivedAt, prunedAt: new Date(now).toISOString() };
+      n++;
+    }
+  }
+  return n;
 }
 
 async function autoProcess() {

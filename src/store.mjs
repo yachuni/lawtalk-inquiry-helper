@@ -33,7 +33,9 @@ export function save(state) {
 
 const csv = (v) => `"${String(v ?? '').replace(/"/g, '""').replace(/\r?\n/g, ' ')}"`;
 
-export function log(row) {
+// 처리기록.csv 는 더 이상 쓰지 않음 (2026-12-16: 기록은 로톡에 다 남으니 공유 드라이브에는 꼭 필요한 것만). 호출하는 곳은 그대로 둠
+export function log() {}
+function oldLog(row) {
   const LOG = logFile();
   if (!existsSync(LOG)) {
     // 엑셀에서 한글이 깨지지 않도록 BOM

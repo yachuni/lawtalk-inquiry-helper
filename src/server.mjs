@@ -123,7 +123,12 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true, duty: duty.view() });
     }
     // 처리 동작은 당번 PC에서만 (두 PC가 같은 문의를 처리하지 않게)
-    if (req.method === 'POST' && (m || ['/api/track', '/api/scan'].includes(url.pathname)) && !duty.isActive()) {
+    // 대기 PC에서도 되는 것: 로톡에서 보기(이 PC 크롬), 추가 메시지 [확인함](당번 PC에 부탁)
+    if (req.method === 'POST' && m && !duty.isActive() && m[2] === 'followup') {
+      duty.request({ action: 'followup', id: m[1] });
+      return send(res, 200, { ok: true, queued: true });
+    }
+    if (req.method === 'POST' && (m || ['/api/track', '/api/scan'].includes(url.pathname)) && !duty.isActive() && !(m && m[2] === 'open')) {
       const dv = duty.view();
       return send(res, 409, { error: dv.dutyLabel ? `지금 당번은 ${dv.dutyLabel} PC입니다. 처리는 당번 PC에서 해 주세요. (급하면 위쪽 [지금 내가 맡기])` : '이 PC는 지금 당번이 아닙니다. 위쪽 당번 상자를 확인해 주세요.' });
     }
@@ -176,6 +181,7 @@ const server = http.createServer(async (req, res) => {
       if (action === 'regenclosing') { await fu.regen(id, 'closing'); return send(res, 200, { ok: true }); }
       if (action === 'regenanswer') { await fu.regen(id, 'answerA'); return send(res, 200, { ok: true }); }
       if (action === 'open') {
+        await ensureChrome([]); // 대기 PC는 크롬이 꺼져 있을 수 있음
         const p = await getPage(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
         await p.goto(`https://www.lawtalk.co.kr/manager/inquiry/${id}?filter=all`);
         await p.bringToFront();
@@ -247,6 +253,11 @@ function dutyTick() {
   }
   if (!dec.active && wasActive && dec.reason !== 'nodrive') console.log('당번이 바뀌어 쉽니다:', dec.duty);
   wasActive = dec.active;
+  if (dec.active) {
+    // 대기 PC들이 부탁한 일 처리 (추가 메시지 [확인함])
+    for (const r of duty.takeRequests()) if (r.action === 'followup' && r.id) core.dismissFollowup(r.id);
+    duty.cleanLocalCopies();
+  }
   const s = core.snapshot();
   duty.beat(dec.active || busy(), {
     version: VERSION, stateRev: rev, lastScan: s.lastScan, lastTrack: fu.lastTrackAt(), nowDoing: s.nowDoing,
