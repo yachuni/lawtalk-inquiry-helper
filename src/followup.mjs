@@ -139,8 +139,9 @@ async function trackOneInner(id) {
     // A: 답변 초안을 GPT로 한 번 만들어 둠 (팀장님이 고쳐서 게재)
     if (!tr.parts) {
       tr.stage = 'drafting'; store.save(st);
-      const draft = await gpt.draftAnswerA(it.client, it.content);
-      st = store.load(); it = st.items[id]; it.track.parts = splitAnswer(draft); it.track.answerBy = 'GPT 초안 (팀장님 확인)';
+      // B로 들어와 미리 만들어 둔 초안이 있으면 그대로 (기다리지 않음)
+      const draft = it.aDraft || await gpt.draftAnswerA(it.client, it.content);
+      st = store.load(); it = st.items[id]; delete it.aDraft; it.track.parts = splitAnswer(draft); it.track.answerBy = 'GPT 초안 (팀장님 확인)';
       it.track.stage = it.track.answerPosted ? 'posted' : 'approved';
       store.save(st);
     }

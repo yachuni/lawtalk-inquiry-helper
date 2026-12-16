@@ -38,6 +38,7 @@ async function focusApp() {
   await app.bringToFront();
 }
 // 화면용 상태: 기본 상태 + 답변 진행(4·5단계) 정보
+let handover = null; // 당번을 막 넘겨받은 뒤 준비 단계 {step, since}
 function fullState() {
   const s = core.snapshot();
   for (const i of s.items) {
@@ -64,6 +65,7 @@ function fullState() {
   s.tracking = fu.isBusy();
   s.lastTrack = fu.lastTrackAt();
   s.duty = duty.view();
+  s.handover = handover && s.duty.active ? { step: handover.step, secs: Math.round((Date.now() - handover.since) / 1000) } : null;
   if (!s.duty.active && s.duty.dutyPeer) {
     // 대기 PC 화면: 당번 PC가 알려 준 상태로
     const p = s.duty.dutyPeer;
@@ -118,7 +120,10 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       if (b.operator) duty.setMyName(b.operator);
       if ('away' in b) duty.setAway(b.away);
-      if ('takeover' in b) { duty.setTakeover(b.takeover); if (b.takeover) duty.setAway(false); }
+      if ('takeover' in b) {
+        duty.setTakeover(b.takeover);
+        if (b.takeover) { duty.setAway(false); core.logEvent(`${duty.label(duty.me())} PC에서 [지금 내가 맡기]를 눌렀어요`, 'info'); }
+      }
       dutyTick();
       return send(res, 200, { ok: true, duty: duty.view() });
     }
@@ -167,7 +172,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && m) {
       const [, id, action] = m;
       const body = await readBody(req);
-      if (action === 'approve') return send(res, 200, { ok: true, messages: await core.approve(id, body) });
+      if (action === 'approve') {
+        const messages = await core.approve(id, body);
+        // A(직접 답변)로 기록했으면 2분 확인을 기다리지 않고 바로 답변 초안을 준비
+        if (store.load().items[id]?.track?.stage === 'drafting') fu.trackOne(id).catch((e) => console.error('A 초안 준비 실패:', e.message));
+        return send(res, 200, { ok: true, messages });
+      }
       if (action === 'skip') { core.skip(id); return send(res, 200, { ok: true }); }
       if (action === 'unfilter') return send(res, 200, { ok: true, messages: await core.unfilter(id) });
       if (action === 'regen') { await core.regenerate(id); return send(res, 200, { ok: true }); }
@@ -247,9 +257,19 @@ function dutyTick() {
   if (dec.active && !wasActive) {
     if (duty.seedShared()) console.log('이 PC의 처리 상태를 공유 폴더로 옮겼습니다.');
     if (dec.reason !== 'legacy') core.logEvent(`${duty.label(duty.me())} PC가 당번을 맡았어요`, 'info');
+    // 넘겨받는 단계를 화면에 보여 주고, 단계별 걸린 시간을 활동 기록에 남김
+    const t0 = Date.now();
+    handover = { step: '전용 크롬 여는 중', since: t0 };
     ensureChrome([cfg.lawtalkInquiryUrl, cfg.chatSpaceUrl, appUrl])
       .catch((e) => console.error('크롬 시작 실패:', e.message))
-      .then(() => setTimeout(() => { if (duty.isActive() && !busy()) core.scan(); }, 2000));
+      .then(async () => {
+        const t1 = Date.now();
+        if (handover) handover.step = '첫 확인 중 (새 문의)';
+        await new Promise((r) => setTimeout(r, 1000));
+        if (duty.isActive() && !busy()) await core.scan().catch(() => {});
+        if (dec.reason !== 'legacy') core.logEvent(`당번 준비 끝 — 크롬 여는 데 ${Math.round((t1 - t0) / 1000)}초, 첫 확인 ${Math.round((Date.now() - t1) / 1000)}초`, 'info');
+        handover = null;
+      });
   }
   if (!dec.active && wasActive && dec.reason !== 'nodrive') console.log('당번이 바뀌어 쉽니다:', dec.duty);
   wasActive = dec.active;
@@ -267,7 +287,7 @@ function dutyTick() {
 
 function restartSelf() {
   server.close();
-  duty.stop();
+  duty.stop(3 * 60000); // 업데이트로 곧 다시 켜짐 → 다른 PC가 3분 동안 당번을 가져가지 않음
   if (MANAGED) {
     // 법승도우미가 '저절로 멈춤'으로 보고 5초 뒤 새 버전으로 다시 켠다
     setTimeout(() => process.exit(75), 500);

@@ -80,5 +80,6 @@
       "title": "팀장"
     }
   ],
-  "filterQuestions": true
+  "filterQuestions": true,
+  "bNeedsChoice": true
 }

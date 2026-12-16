@@ -286,6 +286,15 @@ export async function scan() {
         } else if (item.weekend) {
           note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftWeekendMessage(name, content, item.offKind);
+        } else if (cls.category === 'B' && loadConfig().bNeedsChoice !== false) {
+          // B: 당번이 고름. 어느 쪽을 골라도 바로 되게 중간 안내 문구와 A 답변 초안을 같이 만들어 둠
+          note(`${name} B유형 → 중간 안내 문구와 직접 답변 초안을 같이 작성 중 (GPT)`);
+          const [msg, aDraft] = await Promise.all([
+            gpt.draftInterimMessage(name, content, item.later),
+            gpt.draftAnswerA(name, content).catch(() => null),
+          ]);
+          item.message = msg;
+          if (aDraft) item.aDraft = aDraft;
         } else if (cls.category !== 'A') {
           note(`${name} 중간 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftInterimMessage(name, content, item.later);
@@ -343,6 +352,7 @@ export function autoBlock(it, cfg = loadConfig()) {
   if (!it.category) return '분류 안 됨';
   const minLeft = cfg.autoMinHoursLeft ?? 12;
   if (!it.weekend && it.category !== 'A' && it.deadline && new Date(it.deadline).getTime() - Date.now() < minLeft * 3600000) return `게재 마감까지 ${minLeft}시간도 안 남음 (배정할지 직접 판단해 주세요)`;
+  if (!it.weekend && it.category === 'B' && cfg.bNeedsChoice !== false) return 'B유형 (회생·파산 + 다른 법률) — [변호사님께 전달] 또는 [직접 답변] 중 골라 주세요';
   if (it.weekend || it.category !== 'A') {
     if (!it.message?.trim()) return '안내 문구 없음';
     if (!it.weekend && !it.post?.trim()) return '스페이스 글 없음';
@@ -531,7 +541,7 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
     it.track = { stage: 'drafting' }; // 답변 초안은 진행 확인 때 GPT가 만듦
     store.save(st);
     store.log({ at: fmtKst(it.doneAt), client: it.client, category: 'A', fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: '-', messaged: '-', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: it.reason });
-    return ['A유형: 당번 직접 답변 대상으로 기록했습니다. 잠시 뒤 아래 [답변 진행]에 답변 초안이 준비됩니다.'];
+    return ['당번 직접 답변으로 기록했습니다. 아래 [답변 진행]에 답변 초안이 곧 나와요' + (it.aDraft ? ' (미리 만들어 둔 초안).' : ' (GPT 작성 1분쯤).')];
   }
 
   const lw = cfg.lawyers.find((l) => l.name === lawyer);
@@ -561,6 +571,7 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   it.state = 'done';
   it.doneAt = new Date().toISOString();
   if (it.posted && !it.track) it.track = { stage: 'waitAnswer' };
+  delete it.aDraft; // 변호사님께 전달했으면 미리 만든 직접 답변 초안은 필요 없음
   store.save(st);
   store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: lw.name, posted: it.posted ? 'O' : 'X', messaged: it.messaged ? 'O' : 'X', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: (it.dupNotes || []).join('; ') });
   return result.length ? result : ['게시·발송 없이 처리완료로 표시했습니다.'];

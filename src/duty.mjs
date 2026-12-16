@@ -62,7 +62,8 @@ export function peers() {
     if (!f.endsWith('.json')) continue;
     try {
       const p = JSON.parse(readFileSync(join(d, '당번확인', f), 'utf8'));
-      p.alive = !p.stopped && Date.now() - new Date(p.at).getTime() < DEAD_MS;
+      p.alive = !p.stopped && Date.now() - new Date(p.at).getTime() < DEAD_MS
+        && !(p.restartUntil && Date.now() > new Date(p.restartUntil).getTime()); // 다시 켜진다던 시간이 지나도 안 오면 꺼진 것
       p.label = label(p.name);
       out.push(p);
     } catch {}
@@ -143,11 +144,14 @@ export function cleanLocalCopies() {
 }
 
 // 프로그램을 끌 때: "꺼짐"을 알려 다음 PC가 10분 기다리지 않고 바로 이어받게
-export function stop() {
+// restartMs: 업데이트로 곧 다시 켜질 때. 그동안 다른 PC는 이 PC를 살아 있는 것으로 보고 기다림
+export function stop(restartMs = 0) {
   const d = sharedDir();
   if (!d) return;
   const f = join(d, '당번확인', `${me()}.json`);
-  try { const p = JSON.parse(readFileSync(f, 'utf8')); writeFileSync(f, JSON.stringify({ ...p, active: false, stopped: true, at: new Date().toISOString() }, null, 2), 'utf8'); } catch {}
+  const now = Date.now();
+  const extra = restartMs ? { stopped: false, restartUntil: new Date(now + restartMs).toISOString() } : { stopped: true };
+  try { const p = JSON.parse(readFileSync(f, 'utf8')); writeFileSync(f, JSON.stringify({ ...p, active: false, ...extra, at: new Date(now).toISOString() }, null, 2), 'utf8'); } catch {}
 }
 
 // 처음 공유 폴더를 쓸 때: 이 PC에 최근(6시간 안) 처리 상태가 있으면 공유 폴더로 옮겨 이어서 씀
@@ -172,6 +176,6 @@ export function view() {
     dutyName: dec.duty || null, dutyLabel: dec.duty ? label(dec.duty) : '', dutyPeer: dutyPeer || null,
     away: !!op.away, takeover: !!(op.takeoverAt && Date.now() - new Date(op.takeoverAt).getTime() < TAKEOVER_MS),
     operators: operators().map((o) => ({ name: o.name, label: label(o.name) })),
-    peers: ps.map((p) => ({ name: p.name, label: p.label, alive: p.alive, away: p.away, active: p.active, at: p.at })),
+    peers: ps.map((p) => ({ name: p.name, label: p.label, alive: p.alive, away: p.away, active: p.active, at: p.at, restartUntil: p.restartUntil || null })),
   };
 }

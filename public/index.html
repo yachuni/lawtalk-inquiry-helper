@@ -184,7 +184,11 @@ function pendingCard(it) {
   const catSel = ['A', 'B', 'C'].map((c) => `<option value="${c}" ${c === it.category ? 'selected' : ''}>${catLabel(c)}</option>`).join('');
   const dup = (it.dupNotes || []).length ? `<div class="warn">⚠ 중복 확인: ${esc(it.dupNotes.join(' / '))}</div>` : '';
   const err = it.error ? `<div class="errbox">${esc(it.error)}</div>` : '';
-  const held = it.autoHeld ? `<div class="warn">자동 진행을 멈춘 이유: ${esc(it.autoHeld)} → 확인 후 직접 승인해 주세요.</div>` : '';
+  const isB = it.category === 'B' && !it.weekend && !it.filter && it.state !== 'new';
+  const bHeld = isB && /^B유형/.test(it.autoHeld || '');
+  const held = it.autoHeld && !bHeld ? `<div class="warn">자동 진행을 멈춘 이유: ${esc(it.autoHeld)} → 확인 후 직접 승인해 주세요.</div>` : '';
+  const bBox = isB ? `<div class="warn" style="background:#eff6ff;border-color:#bfdbfe;color:#1e40af">🔀 <b>B유형 — 골라 주세요</b> (회생·파산과 다른 법률이 섞인 문의)<br>
+      <b>[변호사님께 전달]</b> = C처럼 순번 배정·구글챗 등록·중간 안내 &nbsp;/&nbsp; <b>[직접 답변]</b> = A처럼 당번이 답변 (초안 ${it.aDraft ? '<b>준비됨</b>' : '은 고르면 GPT가 작성'})</div>` : '';
   const partial = it.posted && !it.messaged ? `<div class="warn">스페이스 등록은 완료됨 · 로톡 중간 안내만 남았습니다.</div>` : '';
   const body = it.state === 'new'
     ? `<div class="muted" style="margin-top:10px">GPT가 분류·문구 작성 중입니다…</div>`
@@ -230,7 +234,9 @@ function pendingCard(it) {
           <button onclick="openChat('${it.id}')">로톡에서 보기</button>
           <button onclick="regen('${it.id}')">문구 다시 쓰기</button>
           <button onclick="skip('${it.id}')">건너뛰기</button>
-          <button class="primary" onclick="approve('${it.id}')">승인 후 진행</button>
+          ${isB ? `<button onclick="approve('${it.id}','A')">직접 답변 (A처럼)</button>
+          <button class="primary" onclick="approve('${it.id}','B')">변호사님께 전달</button>`
+          : `<button class="primary" onclick="approve('${it.id}')">승인 후 진행</button>`}
         </div>`;
   return `<div class="card" data-id="${it.id}" onfocusin="editing.add('${it.id}')">
     <div class="row"><span class="name">${esc(it.client)}</span>
@@ -241,7 +247,7 @@ function pendingCard(it) {
       <span class="sp" style="flex:1"></span>
       <span class="muted">접수 ${esc(it.receivedText)} · 게재 마감 <b>${esc(it.deadlineText)}</b></span></div>
     ${it.reason ? `<div class="muted" style="margin-top:4px">분류 근거: ${esc(it.reason)}</div>` : ''}
-    ${held}${dup}${err}${partial}
+    ${bBox}${held}${dup}${err}${partial}
     <details style="margin-top:8px"><summary class="muted">문의 원문 보기${it.summary ? ' — ' + esc(it.summary) : ''}</summary><div class="content">${esc(it.content)}</div></details>
     ${it.state === 'error' ? `<div class="actions"><span class="sp"></span><button onclick="skip('${it.id}')">건너뛰기</button><button class="primary" onclick="regen('${it.id}')">다시 시도</button></div>` : body}
   </div>`;
@@ -369,9 +375,9 @@ function renderDuty() {
   }
   const probs = S.problems || [];
   const peers = d.peers.filter((p) => !p.name.startsWith('미지정') || p.alive);
-  const dot = (p) => !p.alive ? '⚫ 꺼짐' : p.away ? '🟡 부재' : (d.dutyName === p.name || (d.active && p.name === d.me)) ? '🟢 당번' : '⚪ 대기';
+  const dot = (p) => !p.alive ? '⚫ 꺼짐' : p.restartUntil ? '🔄 다시 켜지는 중' : p.away ? '🟡 부재' : (d.dutyName === p.name || (d.active && p.name === d.me)) ? '🟢 당번' : '⚪ 대기';
   const why = { nodrive: '공유 드라이브(G:)를 찾지 못해 쉬고 있어요. 구글 드라이브가 켜져 있는지 확인해 주세요.', starting: '켜진 직후라 다른 PC 상태를 확인하는 중이에요 (1~2분).', waiting: `${esc(d.dutyLabel)} PC가 하던 일을 끝내면 이 PC가 이어받아요.`, sync: '앞 당번 PC의 처리 기록이 구글 드라이브로 넘어오길 기다리는 중이에요 (보통 1~2분).', away: '모든 PC가 부재예요. 누군가 부재를 풀어야 처리가 돼요.' };
-  const doing = S.nowDoing || (S.scanning ? '새 문의 확인 중' : S.tracking ? '답변 진행 확인 중' : '쉬는 중');
+  const doing = S.handover ? `🔄 당번 넘겨받는 중: ${S.handover.step} (${S.handover.secs}초)` : S.nowDoing || (S.scanning ? '새 문의 확인 중' : S.tracking ? '답변 진행 확인 중' : '쉬는 중');
   const light = probs.length ? '🔴' : !d.shared ? '🟢' : d.away || why[d.reason] ? '🟡' : '🟢';
   const head = !d.shared ? '이 PC가 처리해요' : d.active ? `<b>이 PC(${esc(d.meLabel)})가 당번</b>` : `<b>당번 ${esc(d.dutyLabel || '없음')}</b> · 이 PC(${esc(d.meLabel)}) ${d.away ? '부재' : '대기'}`;
   box.style.borderLeft = `6px solid ${probs.length ? '#dc2626' : d.active || !d.shared ? '#16a34a' : '#94a3b8'}`;
@@ -482,14 +488,15 @@ function read(id) {
   return { category: v('category'), lawyer: v('lawyer'), post: v('post'), message: v('message'), doPost: !!v('doPost'), doMessage: !!v('doMessage') };
 }
 
-async function approve(id) {
+async function approve(id, forceCat) {
   const d = read(id);
+  if (forceCat) d.category = forceCat;
   const card = document.querySelector(`.card[data-id="${id}"]`);
   let what = [];
   const item = S.items.find((i) => i.id === id);
   if (item && item.filter) what = ['로톡에 거름 안내 메시지 발송 (변호사님께 전달 안 함, 스페이스 등록 없음)'];
   else if (item && item.weekend) what = ['로톡에 주말 안내 메시지 발송 (스페이스 등록 없음)'];
-  else if (d.category === 'A') what = ['당번 직접 답변 대상으로 기록'];
+  else if (d.category === 'A') what = ['당번 직접 답변 대상으로 기록 (스페이스 등록·중간 안내 없음)', '[답변 진행]에 GPT 답변 초안 준비'];
   else {
     if (d.doPost) what.push(`구글챗 스페이스에 "${d.lawyer} 변호사" 태그로 등록`);
     if (d.doMessage) what.push('로톡에 중간 안내 메시지 발송');
