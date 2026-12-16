@@ -68,6 +68,20 @@
     <div style="margin-top:8px"><input type="date" id="holInput"> <button onclick="addHoliday()">추가</button></div>
     <div id="holRow" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"></div>
   </details>
+  <details class="card" id="criteriaBox" ontoggle="if(this.open) loadCriteria()"><summary><b>질문 거르기 기준</b> <span class="muted" id="critSummary">— 서면 작성 요청처럼 변호사님께 보내지 않고 안내만 할 질문</span></summary>
+    <div class="muted" style="margin-top:10px;line-height:1.6">
+      GPT가 새 문의마다 이 기준을 읽고 거를지 판단해요. 걸러진 문의는 빨간 "거름 후보" 카드로 멈추고, 당번이 확인한 뒤 보내요.<br>
+      · <b>거를 질문</b>은 "- 종류이름: 설명" 모양으로 적어 주세요 (종류이름이 카드에 표시돼요). · <b>거르지 않을 질문</b>도 적어 두면 잘못 거르는 일이 줄어요.<br>
+      · 세 PC가 같은 기준을 써요. 저장하면 바로 다음 새 문의부터 적용돼요. 예전 기준은 공유 폴더 <code>거름기준_예전</code>에 남아요.
+    </div>
+    <textarea id="critText" style="min-height:260px;margin-top:8px"></textarea>
+    <div class="actions"><span class="muted" id="critMeta"></span><span class="sp"></span>
+      <button onclick="resetCriteria()">기본 기준으로 되돌리기</button>
+      <button class="primary" onclick="saveCriteria()">저장</button></div>
+    <div style="margin-top:14px"><b>시험해 보기</b> <span class="muted">— 예시 문의를 넣고 위 기준(저장 전 내용 그대로)으로 어떻게 분류되는지 봐요. 아무것도 보내지 않아요. (30초~1분)</span></div>
+    <textarea id="critSample" style="min-height:90px;margin-top:6px" placeholder="예: 다음 주 변론기일인데 준비서면을 어떻게 써야 하나요? 대신 써 주실 수 있나요?"></textarea>
+    <div class="actions"><span id="critResult" style="flex:1"></span><button onclick="testCriteria()" id="critTestBtn">시험해 보기</button></div>
+  </details>
   <div id="followups"></div>
   <h2>처리 대기</h2>
   <div id="pending"></div>
@@ -142,7 +156,7 @@ function pendingCard(it) {
   const body = it.state === 'new'
     ? `<div class="muted" style="margin-top:10px">GPT가 분류·문구 작성 중입니다…</div>`
     : it.filter
-      ? `<div class="warn" style="background:#fef2f2;border-color:#fecaca;color:#991b1b">🚫 <b>거름 후보: ${it.filter === '서면작성' ? '서면 작성 요청' : '실행·책임 요구'}</b> — ${esc(it.filterReason || '')}<br>
+      ? `<div class="warn" style="background:#fef2f2;border-color:#fecaca;color:#991b1b">🚫 <b>거름 후보: ${esc({ 서면작성: '서면 작성 요청', 실행요구: '실행·책임 요구' }[it.filter] || it.filter)}</b> — ${esc(it.filterReason || '')}<br>
            맞으면 <b>[거름 안내 보내기]</b> (변호사님께 전달 안 함, 아래 안내 메시지만 로톡에 보냄), 일반 질문이면 <b>[변호사님께 전달]</b> (순번 배정·스페이스 등록·중간 안내 자동)</div>
          <div style="margin-top:10px"><label class="t">로톡 거름 안내 메시지</label>
            <textarea data-k="message" ${it.messaged ? 'disabled' : ''}>${esc(it.message)}</textarea></div>
@@ -460,6 +474,37 @@ async function act(id, action) {
   try { await api(`/api/items/${id}/${action}`, {}); editing.delete(id); } catch (e) { toast(e.message, true); }
   refresh();
 }
+// ---------- 질문 거르기 기준 ----------
+let critLoaded = false;
+async function loadCriteria(force) {
+  if (critLoaded && !force) return;
+  try {
+    const c = await api('/api/filter-criteria');
+    document.getElementById('critText').value = c.text;
+    document.getElementById('critMeta').textContent = c.isDefault ? '지금: 기본 기준' : `지금: ${c.updatedBy || ''} 저장 (${new Date(c.updatedAt).toLocaleString('ko-KR')})`;
+    critLoaded = true;
+  } catch (e) { toast(e.message, true); }
+}
+async function saveCriteria() {
+  if (!(await ask('이 기준을 저장할까요?\n세 PC 모두 다음 새 문의부터 이 기준으로 걸러요.'))) return;
+  try { await api('/api/filter-criteria', { text: document.getElementById('critText').value }); toast('저장했어요. 다음 새 문의부터 적용돼요.'); await loadCriteria(true); } catch (e) { toast(e.message, true); }
+}
+async function resetCriteria() {
+  if (!(await ask('처음 기본 기준으로 되돌릴까요?\n(지금 기준은 거름기준_예전 폴더에 남아요)'))) return;
+  try { await api('/api/filter-criteria', { reset: true }); toast('기본 기준으로 되돌렸어요.'); await loadCriteria(true); } catch (e) { toast(e.message, true); }
+}
+async function testCriteria() {
+  const btn = document.getElementById('critTestBtn'), out = document.getElementById('critResult');
+  btn.disabled = true; out.innerHTML = '<span class="muted">GPT가 판단하는 중… (30초~1분)</span>';
+  try {
+    const r = await api('/api/filter-test', { text: document.getElementById('critText').value, content: document.getElementById('critSample').value });
+    out.innerHTML = r.filter === 'none'
+      ? `🟢 <b>거르지 않음</b> → 변호사님께 전달 (${esc(r.category)}유형) <span class="muted">— ${esc(r.filterReason)}</span>`
+      : `🚫 <b>거름: ${esc(r.filter)}</b> <span class="muted">— ${esc(r.filterReason)}</span>`;
+  } catch (e) { out.textContent = ''; toast(e.message, true); }
+  btn.disabled = false;
+}
+
 async function unfilter(id) {
   if (!(await ask('거름이 아니라 일반 질문으로 보고 변호사님께 전달할까요?\n\n- 중간 안내 문구를 새로 쓰고\n- 순번 변호사님 태그로 스페이스에 등록\n- 로톡에 중간 안내 발송\n\n까지 바로 진행합니다.'))) return;
   toast('변호사님께 전달하는 중입니다. 크롬 창을 건드리지 말고 기다려 주세요…');

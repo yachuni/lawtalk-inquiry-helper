@@ -9,6 +9,8 @@ import * as core from './core.mjs';
 import * as fu from './followup.mjs';
 import * as duty from './duty.mjs';
 import * as store from './store.mjs';
+import * as criteria from './criteria.mjs';
+import * as gpt from './gpt.mjs';
 import { checkForUpdate } from './update.mjs';
 
 const cfg = loadConfig();
@@ -127,6 +129,21 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/track') { fu.trackAll(); return send(res, 200, { ok: true }); }
     if (req.method === 'POST' && url.pathname === '/api/scan') { core.scan(); return send(res, 200, { ok: true }); }
+    // 질문 거르기 기준 (세 PC 공용, 어느 PC에서든 고칠 수 있음)
+    if (req.method === 'GET' && url.pathname === '/api/filter-criteria') return send(res, 200, criteria.info());
+    if (req.method === 'POST' && url.pathname === '/api/filter-criteria') {
+      const b = await readBody(req);
+      if (b.reset) { criteria.reset(); core.logEvent(`${duty.label(duty.me())} PC에서 질문 거르기 기준을 기본으로 되돌렸어요`, 'info'); }
+      else { criteria.save(b.text); core.logEvent(`${duty.label(duty.me())} PC에서 질문 거르기 기준을 바꿨어요`, 'info'); }
+      return send(res, 200, criteria.info());
+    }
+    // 시험해 보기: 저장하지 않은 기준으로 예시 문의를 분류만 해 봄 (아무것도 보내지 않음)
+    if (req.method === 'POST' && url.pathname === '/api/filter-test') {
+      const b = await readBody(req);
+      if (!String(b.content || '').trim()) return send(res, 400, { error: '시험할 문의 내용을 넣어 주세요.' });
+      const r = await gpt.classify('시험', String(b.content), String(b.text || '').trim() || undefined);
+      return send(res, 200, { filter: r.filter, filterReason: r.filterReason, category: r.category, reason: r.reason });
+    }
     if (req.method === 'POST' && url.pathname === '/api/settings') { core.saveSettings(await readBody(req)); return send(res, 200, { ok: true }); }
     // 법승도우미용: 상태(카드 표시), 화면 보기, 끄기
     if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, hubStatus());

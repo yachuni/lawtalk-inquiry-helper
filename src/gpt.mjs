@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, TMP_DIR, TEMPLATE_DIR, loadConfig } from './paths.mjs';
+import * as criteria from './criteria.mjs';
 
 const CODEX_JS = join(ROOT, 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
 let seq = 0;
@@ -46,7 +47,7 @@ const classifySchema = {
   type: 'object',
   properties: {
     category: { type: 'string', enum: ['A', 'B', 'C'] },
-    filter: { type: 'string', enum: ['none', '서면작성', '실행요구'] },
+    filter: { type: 'string' }, // none 또는 거름 기준에 적힌 종류 이름 (기준은 화면에서 고칠 수 있음)
     filterReason: { type: 'string' },
     fields: { type: 'array', items: { type: 'string' } },
     reason: { type: 'string' },
@@ -56,10 +57,14 @@ const classifySchema = {
   additionalProperties: false,
 };
 
-export async function classify(clientName, content) {
+// criteriaText: 시험해 볼 거름 기준 (없으면 지금 저장된 기준)
+export async function classify(clientName, content, criteriaText) {
   const tpl = readFileSync(join(TEMPLATE_DIR, '분류지시문.txt'), 'utf8');
-  const text = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content }), classifySchema);
-  return JSON.parse(text);
+  const text = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 거름기준: criteriaText || criteria.current() }), classifySchema);
+  const r = JSON.parse(text);
+  r.filter = String(r.filter || 'none').trim();
+  if (!r.filter || /^(none|없음|해당\s*없음|거르지\s*않음)$/i.test(r.filter)) r.filter = 'none';
+  return r;
 }
 
 // 주말 접수(금 18시~토 18시): 공감 인사 + 주말 안내 고정 문구 그대로
