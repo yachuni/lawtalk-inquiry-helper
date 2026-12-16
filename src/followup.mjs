@@ -73,9 +73,12 @@ function judge(thread, cfg) {
   msgs.forEach((m, i) => { if (i > 0 && (m.uid !== teamUid || cfg.testSingleAccount) && m.text.length >= 150) ai = i; });
   if (ai < 0) return { stage: 'waitAnswer' };
   const after = msgs.slice(ai + 1);
-  const words = cfg.approvalWords || ['게재'];
+  // 띄어쓰기·대소문자는 무시하고 비교 ("게 시 바랍니다", "Ok" 도 인정)
+  const squash = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+  const words = (cfg.approvalWords || ['게재', '게시']).map(squash).filter(Boolean);
   const notOk = /수정|보완|고쳐|고치|다시|변경|빼고|빼주|추가해|확인해|보류|말고|않|안 ?되|지 ?마|말아/;
-  const approved = after.some((m) => m.name.includes(rv) && m.text.length < 150 && words.some((w) => m.text.includes(w)) && !notOk.test(m.text));
+  const isApproval = (t) => t.length < 150 && words.some((w) => squash(t).includes(w)) && !notOk.test(t);
+  const approved = after.some((m) => m.name.includes(rv) && isApproval(m.text));
   const reviewReq = after.some((m) => (m.uid === teamUid && (m.mentions.some((x) => x.includes(rv)) || /검토/.test(m.text))) || m.name.includes(rv));
   const thanked = approved && after.some((m, k) => m.uid === teamUid && k > after.findIndex((x) => x.name.includes(rv)));
   return { stage: approved ? 'approved' : reviewReq ? 'reviewing' : 'answered', answer: msgs[ai].text, answerBy: msgs[ai].name, thanked };
