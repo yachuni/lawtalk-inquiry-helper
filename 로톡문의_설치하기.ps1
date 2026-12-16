@@ -49,7 +49,10 @@ function Install-GitDirect {
 }
 function Install-NodeDirect {
   New-Item -ItemType Directory -Force $dl | Out-Null
-  $v = (Invoke-RestMethod 'https://nodejs.org/dist/index.json' -UseBasicParsing | Where-Object { $_.lts } | Select-Object -First 1).version
+  # PowerShell 5.1 은 받은 목록을 한 덩어리로 넘기므로 ForEach-Object 로 하나씩 풀어서 고름 (맨 앞 = 가장 최신)
+  $list = Invoke-RestMethod 'https://nodejs.org/dist/index.json' -UseBasicParsing
+  $v = [string](@($list | ForEach-Object { $_ } | Where-Object { $_.lts -and $_.files -contains 'win-x64-zip' } | Select-Object -First 1).version)
+  if ($v -notmatch '^v\d+\.\d+\.\d+$') { $v = 'v22.12.0' }  # 목록을 못 읽으면 확인된 버전으로
   $name = "node-$v-win-x64"
   $zip = Join-Path $dl "$name.zip"
   Write-Host "  내려받는 중: Node.js $v"
