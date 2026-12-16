@@ -179,6 +179,8 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true, messages });
       }
       if (action === 'skip') { core.skip(id); return send(res, 200, { ok: true }); }
+      if (action === 'manual') return send(res, 200, { ok: true, messages: core.markManual(id, body.lawyer) });
+      if (action === 'manualdone') return send(res, 200, { ok: true, messages: await fu.manualDone(id) });
       if (action === 'unfilter') return send(res, 200, { ok: true, messages: await core.unfilter(id) });
       if (action === 'regen') { await core.regenerate(id); return send(res, 200, { ok: true }); }
       if (action === 'followup') { core.dismissFollowup(id); return send(res, 200, { ok: true }); }

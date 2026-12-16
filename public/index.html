@@ -119,8 +119,8 @@
     <p><b>🔴 "로톡 로그인이 풀렸어요"</b> — 전용 크롬의 로톡 탭에서 다시 로그인하면 돼요.</p>
     <p><b>🔴 "GPT가 응답하지 않아요"</b> — ChatGPT 사용량 한도일 수 있어요. 15분마다 저절로 다시 해요. 몇 시간째 그대로면 모듈\로톡문의\설치.bat 을 실행해 ChatGPT 로그인을 다시 해 주세요.</p>
     <p><b>🔴 "전용 크롬이 열리지 않아요"</b> — 전용 크롬 창을 모두 닫고, 법승도우미에서 로톡 빠른문의 스위치를 껐다 켜 주세요.</p>
-    <p><b>🟡 [처리 대기]에 문의가 멈춰 있어요</b> — 카드 위 노란 줄에 이유가 있어요. 중복 의심(같은 이름 문의가 이미 있음)·마감 임박·여러 번 실패 등은 일부러 멈춘 거예요. 내용을 보고 [승인 후 진행] 또는 [건너뛰기]를 눌러 주세요.</p>
-    <p><b>🟡 로톡 자동 게재를 멈췄어요</b> — 게재 마감이 지났거나, 로톡에 이미 다른 답변이 있는 경우예요. [답변 진행] 카드에서 내용을 보고 [승인 후 진행] 또는 [목록에서 빼기]를 눌러 주세요.</p>
+    <p><b>🟡 [처리 대기]에 문의가 멈춰 있어요</b> — 카드 위 노란 줄에 이유가 있어요. 중복 의심(같은 이름 문의가 이미 있음)·마감 임박·여러 번 실패 등은 일부러 멈춘 거예요. 내용을 보고 [승인 후 진행] 또는 [건너뛰기]를 눌러 주세요. 구글챗·로톡에 직접 올리셨으면 [건너뛰기] 대신 <b>[직접 올렸어요]</b> — 변호사님 답변부터는 프로그램이 이어서 따라가요.</p>
+    <p><b>🟡 로톡 자동 게재를 멈췄어요</b> — 게재 마감이 지났거나, 로톡에 이미 다른 답변이 있는 경우예요. [답변 진행] 카드에서 내용을 보고 [승인 후 진행], 답변을 로톡에 직접 올리셨으면 [직접 게재했어요](감사 인사·완료 스티커만 남김)를 눌러 주세요.</p>
     <p><b>🟡 [답변 진행] 카드에 빨간 줄</b> — 대부분 로그인 문제예요. 위 빨간 상자의 안내를 따르면 다음 확인 때 저절로 사라져요. 글이 지워진 문의라면 [목록에서 빼기].</p>
     <p><b>⚪ 화면이 "프로그램 연결이 끊겼습니다"</b> — 법승도우미에서 로톡 빠른문의 스위치가 켜져 있는지 보고, 꺼져 있으면 켜 주세요.</p>
     <p>그 밖에 이상하면 이 화면과 [⚙ 설정·기록] → <b>활동 기록</b>을 캡처해서 이승철 차장에게 보내 주세요.</p>
@@ -234,6 +234,7 @@ function pendingCard(it) {
           <button onclick="openChat('${it.id}')">로톡에서 보기</button>
           <button onclick="regen('${it.id}')">문구 다시 쓰기</button>
           <button onclick="skip('${it.id}')">건너뛰기</button>
+          <button onclick="manual('${it.id}')" title="구글챗에 직접 올리고 로톡 중간 안내도 직접 보낸 경우">직접 올렸어요</button>
           ${isB ? `<button onclick="approve('${it.id}','A')">직접 답변 (A처럼)</button>
           <button class="primary" onclick="approve('${it.id}','B')">변호사님께 전달</button>`
           : `<button class="primary" onclick="approve('${it.id}')">승인 후 진행</button>`}
@@ -258,7 +259,9 @@ function doneCard(it) {
   const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? `${it.offKind || '주말'} 접수 · 안내 메시지 ` + (it.messaged ? '✔' : '✘') : (it.lawyer || '').startsWith('거름') ? `${esc(it.lawyer)} · 안내 메시지 ${it.messaged ? '✔' : '✘'}` : it.category === 'A' ? '당번 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>${it.auto ? ' <span class="muted">(자동)</span>' : ''}
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
-    <span class="muted">${res}</span><span style="flex:1"></span><span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
+    <span class="muted">${res}</span><span style="flex:1"></span>
+    ${it.state === 'skipped' && ['B', 'C'].includes(it.category) && !it.weekend && !it.filter ? `<button onclick="event.stopPropagation();manual('${it.id}')" title="구글챗에 직접 올린 문의라면 변호사님 답변을 계속 따라가요">답변 따라가기</button>` : ''}
+    <span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
 }
 
 function trackCard(it) {
@@ -274,6 +277,7 @@ function trackCard(it) {
   const tail = (extra) => `<div class="actions"><span class="sp"></span>${extra || ''}
       <button onclick="openChat('${it.id}')">로톡에서 보기</button>
       ${cat !== 'A' ? `<button onclick="tact('${it.id}','trackcheck','스레드를 다시 확인했습니다.')">다시 확인</button>` : ''}
+      ${!posted ? `<button onclick="tmanual('${it.id}')" title="로톡에 답변을 직접 올린 경우">직접 게재했어요</button>` : ''}
       <button onclick="tdismiss('${it.id}')">목록에서 빼기</button></div>`;
   let body = '';
   if (t.stage === 'waitAnswer' || !t.stage) {
@@ -564,6 +568,14 @@ async function ackFollowup(id) {
   } catch (e) { toast(e.message, true); }
   refresh();
 }
+async function manual(id) {
+  const card = document.querySelector(`.card[data-id="${id}"]`);
+  const lawyer = card?.querySelector('[data-k="lawyer"]')?.value || '';
+  const it = S.items.find((x) => x.id === id);
+  if (!(await ask(`${it ? it.client + ' — ' : ''}구글챗 스페이스에 직접 올리고, 로톡 중간 안내도 직접 보내셨나요?\n\n처리완료로 바꾸고, 스페이스 글을 찾아 변호사님 답변·대표님 승인·로톡 게재·완료 스티커를 이어서 자동으로 해요.\n(지금 구글챗·로톡에 따로 보내는 건 없어요)`))) return;
+  try { const r = await api(`/api/items/${id}/manual`, { lawyer }); editing.delete(id); toast((r.messages || []).join(' / ') || '완료'); } catch (e) { toast(e.message, true); }
+  refresh();
+}
 async function skip(id) { if (await ask('이 문의를 건너뛸까요?\n(게시·발송 없이 목록에서 내립니다)')) act(id, 'skip'); }
 async function regen(id) { toast('GPT가 다시 작성 중입니다…'); editing.delete(id); await act(id, 'regen'); toast('다시 작성했습니다.'); }
 async function openChat(id) { try { await api(`/api/items/${id}/open`, {}); } catch (e) { toast(e.message, true); } }
@@ -586,6 +598,11 @@ async function trun(id, action, body, confirmText) {
 }
 function tact(id, action, msg) { toast('확인 중입니다…'); return trun(id, action).then(() => msg && toast(msg)); }
 function tregen(id, action) { editing.delete(id); toast('GPT가 다시 쓰는 중입니다… (1~2분)'); return trun(id, action); }
+async function tmanual(id) {
+  const it = S.items.find((x) => x.id === id);
+  const cOk = it && it.category !== 'A';
+  trun(id, 'manualdone', {}, `로톡에 답변을 직접 올리셨나요?\n\n게재 완료로 표시하고${cOk ? ' 구글챗 스레드에 감사 인사 + 완료 스티커를 남깁니다' : ' 목록에서 마무리합니다'}.\n(로톡에는 아무것도 보내지 않아요)`);
+}
 async function tdismiss(id) { if (await ask('이 문의를 답변 진행 목록에서 뺄까요?\n(직접 처리하신 경우. 로톡·스페이스에는 아무것도 하지 않습니다)')) trun(id, 'trackdismiss'); }
 async function trackNow() { await api('/api/track', {}); toast('스페이스 스레드를 확인합니다. 건마다 몇 초씩 걸립니다.'); refresh(); }
 function review(id) {

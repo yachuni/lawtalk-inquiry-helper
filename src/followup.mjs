@@ -157,6 +157,11 @@ async function trackOneInner(id) {
   t.topicId = thread.topicId;
   t.lastCheck = new Date().toISOString();
   if (thread.reacted) t.reacted ||= t.lastCheck;
+  // 당번이 직접 올린 글: 담당 변호사님을 글의 @태그에서
+  if (it.lawyerFromThread && thread.messages[0]) {
+    const lw = cfg.lawyers.find((l) => thread.messages[0].mentions.some((x) => x.includes(l.name)));
+    if (lw) { it.lawyer = lw.name; delete it.lawyerFromThread; }
+  }
   const j = judge(thread, cfg);
   if (j.answer && !t.answerPosted) {
     // 답변이 바뀌었으면(수정본) 게재 문구도 새로
@@ -190,15 +195,26 @@ async function autoPublish(id, cfg) {
     notify('로톡 자동 게재를 멈췄어요', `${it.client}: ${why}`);
   };
   if (!t.answerPosted && it.deadline && new Date(it.deadline).getTime() < Date.now()) return hold('게재 마감 시간이 지났어요');
-  if (!t.parts?.length) return hold('게재할 답변을 읽지 못했어요');
-  if (!t.closing?.trim()) return; // 마무리 문구(GPT) 준비 중 → 다음 확인 때
+  if (!t.parts?.length && !t.answerPosted) return hold('게재할 답변을 읽지 못했어요');
+  if (!t.closing?.trim() && !t.skipClosing) return; // 마무리 문구(GPT) 준비 중 → 다음 확인 때
   if (!t.autoPublishStarted && !t.answerPosted && !t.partsSent) {
     // 팀장님이 로톡에서 직접 답변을 이미 올렸으면 두 번 올리지 않게: 중간 안내 뒤에 우리 쪽 메시지가 더 있으면 멈춤
     const msgs = await lawtalk.getMessages(id);
     const ours = msgs.filter((m) => m.senderType === 'lawyer' && m.content?.trim());
     const interim = (it.message || '').trim().slice(0, 20);
     const extra = ours.filter((m) => !(interim && m.content.trim().startsWith(interim)));
-    if (extra.length) return hold('로톡에 이미 다른 답변 메시지가 있어요 (직접 올리셨다면 [목록에서 빼기])');
+    if (extra.length) {
+      // 당번이 로톡에 답변을 직접 올린 경우: 답변만큼 길고 3분 동안 더 안 올라오면 → 감사 인사·완료 스티커만 (로톡에는 더 안 보냄)
+      const len = extra.reduce((n, m) => n + m.content.trim().length, 0);
+      const last = Math.max(...extra.map((m) => new Date(m.createdAt || 0).getTime()));
+      const answerLen = (t.parts || []).join('').length;
+      if (len >= Math.min(300, answerLen * 0.5) && last && Date.now() - last > 3 * 60000) {
+        logEvent(`${it.client}: 로톡에 직접 올린 답변 확인 → 감사 인사·완료 스티커만 남겨요`, 'info');
+        return manualDoneInner(id);
+      }
+      if (len >= Math.min(300, answerLen * 0.5)) return; // 아직 올리는 중일 수 있음 → 다음 확인 때
+      return hold('로톡에 이미 다른 메시지가 있어요 (답변을 직접 올리셨다면 [직접 게재했어요])');
+    }
   }
   if (!t.autoPublishStarted) {
     const st = store.load(); st.items[id].track.autoPublishStarted = new Date().toISOString(); store.save(st);
@@ -211,7 +227,7 @@ async function autoPublish(id, cfg) {
   } catch (e) {
     const st = store.load(); const tt = st.items[id].track;
     // 답변·마무리·감사 인사는 끝났고 완료 스티커만 안 될 때: 스티커는 표시일 뿐이라 2번 실패하면 그냥 끝냄 (팀장님께 요청 안 함)
-    if (tt.answerPosted && tt.closingSent && tt.thanked && !tt.reacted && (tt.autoPublishFails || 0) >= 1 && !/로그인/.test(e.message)) {
+    if (tt.answerPosted && (tt.closingSent || tt.skipClosing) && tt.thanked && !tt.reacted && (tt.autoPublishFails || 0) >= 1 && !/로그인/.test(e.message)) {
       tt.reactionSkipped = new Date().toISOString();
       tt.stage = 'finished'; tt.finishedAt = tt.reactionSkipped;
       delete tt.error;
@@ -358,7 +374,7 @@ export function finish(id, { answerText, closing, doAnswer, doClosing, doThanks,
       res.push(`로톡에 답변을 올렸습니다 (${it.track.parts.length}개 메시지).`);
     }
     st = store.load(); it = st.items[id];
-    if (doClosing && !it.track.closingSent) {
+    if (doClosing && !it.track.closingSent && !it.track.skipClosing) {
       if (!it.track.answerPosted) throw new Error('답변 게재가 먼저 끝나야 마무리 메시지를 보냅니다.');
       if (!it.track.closing?.trim()) throw new Error('마무리 메시지가 비어 있습니다.');
       await lawtalk.sendMessage(id, it.track.closing);
@@ -388,6 +404,22 @@ export function finish(id, { answerText, closing, doAnswer, doClosing, doThanks,
     store.save(st);
     return res.length ? res : ['바뀐 것이 없습니다.'];
   });
+}
+
+// 로톡 답변을 당번이 직접 올린 경우: 게재 완료로 표시 → 스레드 감사 인사 + 완료 스티커 (로톡에는 아무것도 안 보냄)
+export function manualDone(id) { return manualDoneInner(id); }
+async function manualDoneInner(id) {
+  const st = store.load();
+  const it = st.items[id];
+  if (!it?.track) throw new Error('답변 진행 중인 문의가 아닙니다.');
+  const t = it.track;
+  if (!t.answerPosted) { t.answerPosted = new Date().toISOString(); t.answerByHand = true; t.answerBy ||= '당번 직접 게재'; }
+  if (!t.closingSent) t.skipClosing = true;
+  t.autoPublishStarted ||= new Date().toISOString(); // 스티커가 실패해도 다음 확인 때 이어서
+  delete t.autoPublishHeld;
+  store.save(st);
+  if (it.category === 'A') return finish(id, { doClosing: false });
+  return finish(id, { doClosing: false, doThanks: true, doReaction: true });
 }
 
 // 목록에서 빼기 (직접 처리한 경우)

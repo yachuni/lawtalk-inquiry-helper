@@ -432,6 +432,16 @@ async function autoProcess() {
     it.autoTried = new Date().toISOString();
     store.save(st);
     const lawyer = order.length ? cfg.lawyers[order[0]].name : '';
+    // 다시 시도할 때: 지난번에 글은 올라갔는데 확인만 못 했거나, 당번이 직접 올렸으면 두 번 올리지 않게
+    if (it.autoFails && !it.posted && !it.weekend && it.category !== 'A') {
+      try {
+        spaceNames ||= await gchat.recentClientNames();
+        if (spaceNames.includes(it.client)) {
+          st = store.load(); st.items[id].posted = new Date().toISOString(); st.items[id].postFound = true; store.save(st);
+          logEvent(`${it.client}: 스페이스에 이미 글이 있어 다시 올리지 않고 이어서 진행해요`, 'info');
+        }
+      } catch { /* 확인 못 하면 아래 올리기에서 같은 오류로 처리 */ }
+    }
     try {
       note(`${it.client} 자동 진행 중`);
       await approve(id, { category: it.category, lawyer, doPost: true, doMessage: true });
@@ -575,6 +585,36 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   store.save(st);
   store.log({ at: fmtKst(it.doneAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: lw.name, posted: it.posted ? 'O' : 'X', messaged: it.messaged ? 'O' : 'X', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: (it.dupNotes || []).join('; ') });
   return result.length ? result : ['게시·발송 없이 처리완료로 표시했습니다.'];
+}
+
+// 당번이 구글챗에 직접 올린 문의(자동 올리기 실패 등) → 처리완료로 바꾸고 변호사님 답변을 계속 따라감
+// 건너뛴 문의도 다시 살릴 수 있음. 변호사님은 고른 값, 없으면 스페이스 글의 @태그에서 찾음
+export function markManual(id, lawyer) {
+  const cfg = loadConfig();
+  const st = store.load();
+  const it = st.items[id];
+  if (!it) throw new Error('문의를 찾을 수 없습니다.');
+  if (it.category === 'A' || it.weekend || it.filter) throw new Error('스페이스에 올리는 문의(B·C)만 할 수 있어요.');
+  const now = new Date().toISOString();
+  it.state = 'done';
+  it.doneAt = now;
+  it.posted ||= now; it.postedByHand = true;
+  it.messaged ||= now;
+  const lw = lawyer && cfg.lawyers.find((l) => l.name === lawyer);
+  // 화면에서 고른 변호사님으로 두되, 스페이스 글의 @태그가 보이면 그걸로 바꿈 (직접 올릴 때 다른 분을 태그했을 수 있음)
+  if (lw) it.lawyer = lw.name; else delete it.lawyer;
+  it.lawyerFromThread = true;
+  if (lw && !it.postFound) {
+    const order = rotationOrder(cfg, st);
+    if (order.length && cfg.lawyers[order[0]].name === lw.name) st.nextLawyerIndex = (order[0] + 1) % cfg.lawyers.length;
+  }
+  delete it.autoHeld; delete it.error;
+  it.track = { ...(it.track || {}), stage: 'waitAnswer' };
+  delete it.track.dismissed;
+  store.save(st);
+  logEvent(`${it.client}: 당번이 직접 올림으로 표시 → 변호사님 답변을 계속 따라가요`, 'info');
+  store.log({ at: fmtKst(now), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer || '-', posted: 'O', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: '당번이 직접 올림' });
+  return [`처리완료로 바꿨어요. 스페이스의 "${it.client}" 글을 찾아 변호사님 답변을 따라갑니다 (아래 [답변 진행]).`];
 }
 
 export function skip(id) {
