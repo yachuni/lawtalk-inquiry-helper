@@ -24,12 +24,23 @@ if (-not $hub) {
 Write-Host "법승도우미 폴더: $hub"
 $dest = Join-Path $hub '모듈\로톡문의'
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-  Write-Host 'Git 설치 중... (자동 업데이트용)'
-  winget install -e --id Git.Git --accept-source-agreements --accept-package-agreements
-  Write-Host 'Git 설치가 끝났습니다. 이 창을 닫고 설치 파일을 한 번 더 실행해 주세요.' -ForegroundColor Yellow
-  exit 0
+# Git·Node.js 가 없으면 설치하고, 새로 깐 프로그램을 이 창에서 바로 쓰도록 PATH 를 다시 읽음 (다시 실행할 필요 없게)
+function Update-PathEnv { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User') }
+function Install-Tool($cmd, $id, $label) {
+  if (Get-Command $cmd -ErrorAction SilentlyContinue) { return }
+  Write-Host "$label 설치 중... (처음 한 번, 몇 분 걸려요. 허용 창이 뜨면 [예])"
+  $ErrorActionPreference = 'Continue'
+  winget install -e --id $id --accept-source-agreements --accept-package-agreements --silent
+  $ErrorActionPreference = 'Stop'
+  Update-PathEnv
+  if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+    Write-Host "$label 설치를 확인하지 못했습니다. 이 창을 닫고 설치 파일을 한 번 더 실행해 주세요." -ForegroundColor Red
+    exit 2
+  }
+  Write-Host "$label 설치 완료" -ForegroundColor Green
 }
+Install-Tool git 'Git.Git' 'Git'
+Install-Tool node 'OpenJS.NodeJS.LTS' 'Node.js'
 
 # 예전에 따로 설치해 쓰던 것이 켜져 있으면 끔
 try { Invoke-WebRequest http://127.0.0.1:3939/api/shutdown -Method Post -UseBasicParsing -TimeoutSec 3 | Out-Null; Start-Sleep 2 } catch {}
@@ -71,3 +82,5 @@ Write-Host "이 PC 담당자: $Operator" -ForegroundColor Green
 
 if ($NoSetup) { Write-Host '(시험: 설치.bat 생략)'; exit 0 }
 & cmd.exe /c "`"$(Join-Path $dest '설치.bat')`""
+# 끝까지 됐는지: 구성요소가 깔려 있으면 성공
+if (Test-Path (Join-Path $dest 'node_modules\playwright-core')) { exit 0 } else { exit 3 }
