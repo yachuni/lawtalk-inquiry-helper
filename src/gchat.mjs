@@ -222,6 +222,40 @@ function mergeRows(rows) {
   return out;
 }
 
+// 진행 확인용: 스페이스 글 목록을 한 번 훑어 글마다 답글 수·완료 스티커 여부 (스레드는 열지 않음, 읽기만 함)
+// topicIds 가 다 보일 때까지 위로 스크롤 (최대 15번). 스크롤했으면 맨 아래로 돌아가게 한 번 새로 불러옴
+export function topicSummaries(topicIds, doneEmoji) {
+  return gop(async () => {
+    const { page } = await spacePage();
+    await page.waitForTimeout(800);
+    const out = {};
+    let scrolled = false;
+    for (let i = 0; i < 15; i++) {
+      const rows = await page.locator(TOPICS).evaluateAll((els, e) => els.map((el) => ({
+        topicId: el.getAttribute('data-topic-id'),
+        replyCount: Number(el.getAttribute('data-reply-count-to-display')) || 0,
+        reacted: !!e && [...el.querySelectorAll('[aria-label]')].some((x) => { const l = x.getAttribute('aria-label') || ''; return l.includes(e) && /반응/.test(l); }),
+      })), doneEmoji);
+      for (const r of rows) if (r.topicId) out[r.topicId] = r;
+      if (topicIds.every((id) => out[id])) break;
+      const list = page.locator(TOPICS).first();
+      if (await list.count()) await list.hover().catch(() => {});
+      await page.mouse.wheel(0, -4000);
+      await page.waitForTimeout(1200);
+      scrolled = true;
+    }
+    if (scrolled) await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+    return out;
+  });
+}
+
+// 스레드 창 닫기: Esc 로 닫히면 화면을 새로 불러오지 않음 (안 닫히면 새로 불러옴)
+async function closeThread(page) {
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(600);
+  if (await page.locator(THREAD_VIEW).count().catch(() => 1)) await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+}
+
 // 글의 스레드를 읽어 [원글, 답장...] 과 완료 스티커 여부를 돌려줌 (읽기만 함)
 export function readThread(ref, doneEmoji) {
   return gop(async () => {
@@ -236,7 +270,7 @@ export function readThread(ref, doneEmoji) {
     if (replyCount > 0) {
       await openThread(page, topic);
       messages = mergeRows(await readRows(page));
-      await page.goto(loadConfig().chatSpaceUrl, { waitUntil: 'domcontentloaded' });
+      await closeThread(page);
     }
     return { topicId, reacted, replyCount, messages };
   });

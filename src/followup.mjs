@@ -70,7 +70,10 @@ function judge(thread, cfg) {
   const teamUid = msgs[0].uid;
   const rv = cfg.reviewer.name;
   let ai = -1;
-  msgs.forEach((m, i) => { if (i > 0 && (m.uid !== teamUid || cfg.testSingleAccount) && m.text.length >= 150) ai = i; });
+  // 우리 팀 직원(당번) 글은 길어도 답변이 아님 (예: 팀장님이 대표님께 묻는 긴 글)
+  const staff = (cfg.operators || []).map((o) => o.name).filter(Boolean);
+  const isStaff = (m) => !cfg.testSingleAccount && staff.some((n) => (m.name || '').includes(n));
+  msgs.forEach((m, i) => { if (i > 0 && (m.uid !== teamUid || cfg.testSingleAccount) && !isStaff(m) && m.text.length >= 150) ai = i; });
   if (ai < 0) return { stage: 'waitAnswer' };
   const after = msgs.slice(ai + 1);
   // 띄어쓰기·대소문자는 무시하고 비교 ("게 시 바랍니다", "Ok" 도 인정)
@@ -99,10 +102,20 @@ export async function trackAll() {
       for (const it of Object.values(st.items)) if (it.track && !it.track.reviewRequested) delete it.track.autoReviewFails;
       store.save(st);
     }
-    const ids = Object.values(store.load().items).filter((it) => trackable(it, cfg)).map((it) => it.id);
+    const items = Object.values(store.load().items).filter((it) => trackable(it, cfg));
+    const ids = items.map((it) => it.id);
+    // 먼저 스페이스 목록을 한 번 훑어 글마다 답글 수를 봄 → 바뀐 글만 스레드를 엶 (실패하면 전부 예전처럼 읽음)
+    let sums = null;
+    const topicIds = items.filter((it) => it.category !== 'A' && it.track?.topicId).map((it) => it.track.topicId);
+    if (topicIds.length) {
+      setDoing('답변 진행 확인 중: 스페이스 글 목록 훑는 중');
+      try { sums = await gchat.topicSummaries(topicIds, cfg.doneEmoji); } catch (e) {
+        if (noteFailure(e.message) && /로그인/.test(e.message)) return;
+      }
+    }
     for (const id of ids) {
-      setDoing(`답변 진행 확인 중: ${store.load().items[id]?.client} 스레드 읽는 중`);
-      try { await trackOne(id); } catch (e) {
+      setDoing(`답변 진행 확인 중: ${store.load().items[id]?.client} 스레드 확인 중`);
+      try { await trackOne(id, sums?.[store.load().items[id]?.track?.topicId]); } catch (e) {
         const login = noteFailure(e.message) && /로그인/.test(e.message);
         const st = store.load();
         if (st.items[id]) {
@@ -122,11 +135,13 @@ export async function trackAll() {
 
 // 같은 문의를 동시에 두 번 확인하지 않게 (자동 확인과 [다시 확인]이 겹칠 때)
 const inflight = new Map();
-export function trackOne(id) {
-  if (!inflight.has(id)) inflight.set(id, trackOneInner(id).finally(() => inflight.delete(id)));
+// sum: 스페이스 목록에서 본 이 글의 {replyCount, reacted} (없으면 스레드를 다 읽음)
+export function trackOne(id, sum) {
+  if (!inflight.has(id)) inflight.set(id, trackOneInner(id, sum).finally(() => inflight.delete(id)));
   return inflight.get(id);
 }
-async function trackOneInner(id) {
+const FULL_CHECK_MS = 10 * 60000; // 답글 수가 그대로여도 10분에 한 번은 스레드를 다 읽음 (고쳐 쓴 답변·승인 확인)
+async function trackOneInner(id, sum) {
   const cfg = loadConfig();
   let st = store.load();
   let it = st.items[id];
@@ -149,6 +164,17 @@ async function trackOneInner(id) {
     return;
   }
 
+  // B/C: 기다리는 단계인데 목록에서 본 답글 수·스티커가 그대로면 스레드를 열지 않음
+  const quiet = sum && ['waitAnswer', 'reviewing'].includes(tr.stage) && tr.replyCount === sum.replyCount
+    && !(sum.reacted && !tr.reacted) && tr.fullCheckAt && Date.now() - new Date(tr.fullCheckAt).getTime() < FULL_CHECK_MS;
+  if (quiet) {
+    tr.lastCheck = new Date().toISOString();
+    store.save(st);
+    clearProblem('google');
+    preClosing(id, tr);
+    return;
+  }
+
   // B/C: 스레드 읽기
   const thread = await gchat.readThread({ topicId: tr.topicId, client: it.client }, cfg.doneEmoji);
   clearProblem('google');
@@ -156,6 +182,8 @@ async function trackOneInner(id) {
   delete t.error;
   t.topicId = thread.topicId;
   t.lastCheck = new Date().toISOString();
+  t.fullCheckAt = t.lastCheck;
+  t.replyCount = thread.replyCount;
   if (thread.reacted) t.reacted ||= t.lastCheck;
   // 당번이 직접 올린 글: 담당 변호사님을 글의 @태그에서
   if (it.lawyerFromThread && thread.messages[0]) {
@@ -165,7 +193,10 @@ async function trackOneInner(id) {
   const j = judge(thread, cfg);
   if (j.answer && !t.answerPosted) {
     // 답변이 바뀌었으면(수정본) 게재 문구도 새로
-    if (t.answer !== j.answer) { t.answer = j.answer; t.parts = splitAnswer(j.answer); delete t.partsEdited; t.answerSeenAt = t.lastCheck; }
+    if (t.answer !== j.answer) {
+      t.answer = j.answer; t.parts = splitAnswer(j.answer); delete t.partsEdited; t.answerSeenAt = t.lastCheck;
+      if (!t.closingSent) delete t.closing; // 미리 만든 마무리 문구는 바뀐 답변으로 다시
+    }
     t.answerBy = j.answerBy;
   }
   if (j.thanked) t.thanked ||= t.lastCheck;
@@ -175,6 +206,7 @@ async function trackOneInner(id) {
   if (t.reacted && t.stage !== 'finished' && !t.answerPosted) t.stage = 'finished'; // 팀장님이 직접 다 끝낸 경우
   if (prevStage !== t.stage && STAGE_MSG[t.stage]) logEvent(`${it.client}: ${STAGE_MSG[t.stage](it)}`, t.stage === 'approved' ? 'ok' : 'info');
   store.save(st);
+  preClosing(id, t);
   if (t.stage === 'approved') await prepareClosing(id);
   if (t.stage === 'answered') await autoReview(id, cfg);
   if (t.stage === 'approved' || (t.stage === 'posted' && t.autoPublishStarted)) await autoPublish(id, cfg);
@@ -286,8 +318,16 @@ async function prepareClosingInner(id) {
   const answer = (it.track.parts || []).join('\n\n');
   const closing = await gpt.draftClosingMessage(it.client, it.content, answer, it.category);
   st = store.load(); it = st.items[id];
+  // 만드는 동안 답변이 바뀌었으면 버림 (다음 확인 때 새 답변으로 다시)
+  if (!it?.track || it.track.closing || (it.track.parts || []).join('\n\n') !== answer) return;
   it.track.closing = closing;
   store.save(st);
+}
+
+// 변호사님 답변이 오면 마무리 문구(GPT)를 미리 만들어 둠 → 대표님 승인 뒤 바로 게재 (기다리지 않고 뒤에서)
+function preClosing(id, t) {
+  if (!['answered', 'reviewing'].includes(t.stage) || !t.parts?.length || t.closing || t.closingSent || t.answerPosted) return;
+  prepareClosing(id).catch((e) => console.error('마무리 문구 미리 만들기 실패:', e.message));
 }
 
 // 마감 임박(답변 대기) 여부
