@@ -282,10 +282,10 @@ export async function scan() {
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
         if (item.filter) {
           note(`${name} 거름 후보(${item.filter}) → 안내 문구 작성 중 (GPT)`);
-          item.message = await gpt.draftFilterMessage(name, content);
+          item.message = await gpt.draftFilterMessage(name, content, cls.category);
         } else if (item.weekend) {
           note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
-          item.message = await gpt.draftWeekendMessage(name, content, item.offKind);
+          item.message = await gpt.draftWeekendMessage(name, content, item.offKind, cls.category);
         } else if (cls.category === 'B' && loadConfig().bNeedsChoice !== false) {
           // B: 당번이 고름. 어느 쪽을 골라도 바로 되게 중간 안내 문구와 A 답변 초안을 같이 만들어 둠
           note(`${name} B유형 → 중간 안내 문구와 직접 답변 초안을 같이 작성 중 (GPT)`);
@@ -643,8 +643,8 @@ export async function regenerate(id) {
       Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
     }
-    if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content);
-    else if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind);
+    if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content, it.category);
+    else if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind, it.category);
     else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content, it.later);
     it.state = 'ready';
     delete it.error;

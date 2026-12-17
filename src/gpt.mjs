@@ -67,22 +67,25 @@ export async function classify(clientName, content, criteriaText) {
   return r;
 }
 
+// A유형(회생·파산)이면 고정 문구 속 서울 사무소 번호를 회생팀 번호로
+const phoneFor = (cfg, category, text) => (category === 'A' && cfg.phoneA ? text.split(cfg.phone).join(cfg.phoneA) : text);
+
 // 주말 접수(금 18시~토 18시): 공감 인사 + 주말 안내 고정 문구 그대로
-export async function draftWeekendMessage(clientName, content, kind = '주말') {
+export async function draftWeekendMessage(clientName, content, kind = '주말', category) {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
   const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
   const file = kind === '공휴일' ? '공휴일안내고정문구.txt' : '주말안내고정문구.txt';
-  const fixed = readFileSync(join(TEMPLATE_DIR, file), 'utf8').replace(/\r\n/g, '\n').trim();
+  const fixed = phoneFor(cfg, category, readFileSync(join(TEMPLATE_DIR, file), 'utf8').replace(/\r\n/g, '\n').trim());
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
 // 거름(서면 작성 요청·실행 요구): 공감 인사 + 거름 안내 고정 문구 그대로 (변호사님께 전달 안 함)
-export async function draftFilterMessage(clientName, content) {
+export async function draftFilterMessage(clientName, content, category) {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '중간안내지시문.txt'), 'utf8');
   const greeting = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 법인명: cfg.firmName, 전화번호: cfg.phone }));
-  const fixed = readFileSync(join(TEMPLATE_DIR, '거름안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim();
+  const fixed = phoneFor(cfg, category, readFileSync(join(TEMPLATE_DIR, '거름안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim());
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
