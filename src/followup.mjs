@@ -284,7 +284,7 @@ async function prepareClosingInner(id) {
   let it = st.items[id];
   if (!it?.track || it.track.closing || it.track.closingSent) return;
   const answer = (it.track.parts || []).join('\n\n');
-  const closing = await gpt.draftClosingMessage(it.client, it.content, answer);
+  const closing = await gpt.draftClosingMessage(it.client, it.content, answer, it.category);
   st = store.load(); it = st.items[id];
   it.track.closing = closing;
   store.save(st);

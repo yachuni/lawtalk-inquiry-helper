@@ -103,14 +103,15 @@ export async function draftInterimMessage(clientName, content, later = null) {
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
-const signature = (cfg) => `${cfg.firmName}\n상담전화 : ${cfg.phone}`;
+// A유형(회생·파산)은 회생팀 연락처(phoneA), B·C는 서울 사무소(phone)
+const signature = (cfg, category) => `${cfg.firmName}\n상담전화 : ${(category === 'A' && cfg.phoneA) || cfg.phone}`;
 
 // 답변 게재 뒤 보낼 마무리 메시지 (GPT 공감 문장 + 서명 그대로)
-export async function draftClosingMessage(clientName, content, answer) {
+export async function draftClosingMessage(clientName, content, answer, category) {
   const cfg = loadConfig();
   const tpl = readFileSync(join(TEMPLATE_DIR, '마무리지시문.txt'), 'utf8');
   const body = await runCodex(fill(tpl, { 의뢰인: clientName, 문의내용: content, 답변: (answer || '').slice(0, 2500), 법인명: cfg.firmName }));
-  return `${body.trim()}\n\n${signature(cfg)}`;
+  return `${body.trim()}\n\n${signature(cfg, category)}`;
 }
 
 // A유형(회생·파산만): 팀장님이 고쳐 쓸 답변 초안
