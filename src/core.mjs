@@ -53,6 +53,9 @@ export function answerLater(iso) {
   for (let k = 0; k < 14 && off(kstParts(new Date(t))); k++) t += 86400000;
   return kstParts(new Date(t)).wd === '월' ? '월요일' : '휴일 다음 평일';
 }
+// 이름이 한 글자이거나 기호뿐이면(예: "주", "민", ".") 다른 사람과 겹치기 쉬워 이름만으로 중복을 의심하지 않음
+export const weakName = (name) => String(name || '').replace(/[^가-힣a-zA-Z]/g, '').length < 2;
+
 // 같은 이름·같은 질문이 먼저 들어와 있으면 거름 후보 '중복질문' (변호사님께 안 보냄, 당번 확인 후 안내 없이 끝냄)
 function markDup(it) {
   if (!it.dupOf || it.weekend || loadConfig().filterQuestions === false) return;
@@ -276,18 +279,18 @@ export async function scan() {
       // 중복 확인: 같은 이름의 다른 로톡 상담 / 스페이스에 이미 올라간 이름
       const dupNotes = [];
       const same = (await lawtalk.findByClientName(name)).filter((x) => x.id !== c.id);
-      if (same.length) dupNotes.push(`로톡에 같은 이름의 다른 상담 ${same.length}건 있음`);
+      if (same.length && !weakName(name)) dupNotes.push(`로톡에 같은 이름의 다른 상담 ${same.length}건 있음`);
       // 같은 이름 + 같은 질문(거의 같은 글)이 먼저 들어와 있으면 → 거름 후보 '중복질문'
       let dupOf = null;
       for (const x of same.filter((x) => (x.createdAt || '') < (c.createdAt || '9')).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 3)) {
         const prev = st.items[x.id]?.content || (await lawtalk.getMessages(x.id).catch(() => [])).filter((m) => m.senderType === 'user' && !m.isDeleted && m.contentType === 'text').map((m) => m.content.trim()).join('\n\n');
         if (sameQuestion(content, prev)) { dupOf = x; break; }
       }
-      if (Object.values(st.items).some((i) => i.client === name && i.id !== c.id && i.state === 'done')) dupNotes.push('이 프로그램에서 같은 이름을 처리한 기록 있음');
+      if (!weakName(name) && Object.values(st.items).some((i) => i.client === name && i.id !== c.id && i.state === 'done')) dupNotes.push('이 프로그램에서 같은 이름을 처리한 기록 있음');
       let spaceCheckPending = false;
       try {
         if (!spaceNames) { note('스페이스 기존 글 확인 중'); spaceNames = await gchat.recentClientNames(); clearProblem('google'); }
-        if (spaceNames.includes(name)) dupNotes.push('스페이스에 같은 이름의 글이 이미 있음');
+        if (spaceNames.includes(name) && !weakName(name)) dupNotes.push('스페이스에 같은 이름의 글이 이미 있음');
       } catch (e) {
         // 로그인 풀림이면 '나중에 다시 확인'으로 두고, 로그인되면 자동 진행 때 다시 확인
         if (noteFailure(e.message) && isLogin(e.message)) spaceCheckPending = true;
@@ -448,7 +451,7 @@ async function autoProcess() {
       catch (e) { noteFailure(e.message); note(`${it.client}: 구글 로그인 기다리는 중`); continue; }
       st = store.load();
       const cur = st.items[id];
-      if (spaceNames.includes(cur.client)) cur.dupNotes = [...(cur.dupNotes || []), '스페이스에 같은 이름의 글이 이미 있음'];
+      if (spaceNames.includes(cur.client) && !weakName(cur.client)) cur.dupNotes = [...(cur.dupNotes || []), '스페이스에 같은 이름의 글이 이미 있음'];
       delete cur.spaceCheckPending;
       store.save(st);
       Object.assign(it, cur);
@@ -461,7 +464,8 @@ async function autoProcess() {
     store.save(st);
     const lawyer = order.length ? cfg.lawyers[order[0]].name : '';
     // 다시 시도할 때: 지난번에 글은 올라갔는데 확인만 못 했거나, 당번이 직접 올렸으면 두 번 올리지 않게
-    if (it.autoFails && !it.posted && !it.weekend && it.category !== 'A') {
+    // (짧은 이름은 다른 사람 글을 내 글로 착각할 수 있어 이 확인을 하지 않음)
+    if (it.autoFails && !it.posted && !it.weekend && it.category !== 'A' && !weakName(it.client)) {
       try {
         spaceNames ||= await gchat.recentClientNames();
         if (spaceNames.includes(it.client)) {

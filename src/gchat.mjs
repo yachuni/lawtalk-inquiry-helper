@@ -1,6 +1,8 @@
 // 구글챗 로톡상담 스페이스: 기존 글 확인(중복 체크) + 새 글 게시(승인 후)
 import { getPage } from './browser.mjs';
-import { loadConfig } from './paths.mjs';
+import { loadConfig, DATA_DIR } from './paths.mjs';
+import { readdirSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { withLock } from './lock.mjs';
 
 const THREAD_VIEW = '[data-topic-id][data-is-detailed-thread-view="true"][data-is-main-view]';
@@ -313,9 +315,14 @@ export function addReaction(ref, emojiName, answerIds) {
   return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
+    let step = '스페이스에서 글 찾기';
+    lastShot = '';
+    try {
     const topic = await findTopic(page, ref);
+    step = '스레드 열기';
     await openThread(page, topic);
     try {
+      step = '답변 글 찾기';
       let ids = (answerIds || []).filter(Boolean);
       const rows = mergeRows(await readRows(page));
       if (!ids.some((x) => rows.some((m) => m.ids.includes(x)))) {
@@ -326,20 +333,41 @@ export function addReaction(ref, emojiName, answerIds) {
         ids = ans.ids;
       }
       const has = async () => (await reactedRows(page, emojiName)).some((x) => ids.includes(x));
-      if (await has()) return 'already';
+      if (await has()) { step = 'done'; return 'already'; }
       const target = page.locator(`${THREAD_VIEW} div[role="group"][data-id="${ids[0]}"]`).first();
-      if (!(await reactOn(page, target, emojiName))) throw new Error('완료 스티커 창을 열지 못했습니다.');
+      step = '스티커 달기';
+      const why = await reactOn(page, target, emojiName);
+      if (why !== true) throw new Error(`완료 스티커를 달지 못했습니다 (${why}).`);
       await page.waitForTimeout(2000);
-      if (!(await has())) throw new Error('완료 스티커가 답변 글에 달렸는지 확인하지 못했습니다.');
+      step = '확인';
+      if (!(await has())) throw new Error('스티커를 눌렀지만 답변 글에 달린 것이 보이지 않습니다.');
+      step = 'done';
       return 'added';
     } finally {
+      // 실패하면 닫기 전에 그 순간 화면을 이 PC data 폴더에 남김 (원인 찾기용, 최근 5장만)
+      if (step !== 'done') await failShot(page, 'sticker').catch(() => {});
       await closeThread(page);
+    }
+    } catch (e) {
+      throw new Error(`[${step}] ${e.message}`);
     }
   });
 }
 
+let lastShot = '';
+export const lastFailShot = () => lastShot;
+async function failShot(page, kind) {
+  const stamp = new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+  const name = `${kind}-fail-${stamp}.png`;
+  await page.screenshot({ path: join(DATA_DIR, name) });
+  lastShot = name;
+  const old = readdirSync(DATA_DIR).filter((f) => f.startsWith(`${kind}-fail-`)).sort();
+  for (const f of old.slice(0, Math.max(0, old.length - 5))) try { unlinkSync(join(DATA_DIR, f)); } catch {}
+}
+
 // 글(root)에 마우스를 올려 [반응 추가] (그 글 가로 범위 안의 버튼만) → 검색해서 스티커 선택. 도구 막대가 늦게 뜨거나 다른 글 것을 누를 수 있어 3번까지
 async function reactOn(page, root, emojiName) {
+  let why = '';
   const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
   for (let attempt = 1; attempt <= 3; attempt++) {
     await page.keyboard.press('Escape').catch(() => {});
@@ -347,7 +375,7 @@ async function reactOn(page, root, emojiName) {
     await root.evaluate((el) => { el.scrollIntoView({ block: 'start' }); let p = el.parentElement; while (p && p.scrollHeight <= p.clientHeight) p = p.parentElement; if (p) p.scrollTop -= 120; }).catch(() => {});
     await page.waitForTimeout(800);
     const bb = await root.boundingBox().catch(() => null);
-    if (!bb) return false;
+    if (!bb) return '답변 글이 화면에 안 보임';
     await page.mouse.move(bb.x + 5, Math.max(5, bb.y - 40)); // 잠깐 다른 곳 → 다시 올려야 도구 막대가 새로 뜸
     await page.waitForTimeout(300);
     await page.mouse.move(bb.x + bb.width / 2, bb.y + Math.min(20, bb.height / 2));
@@ -355,14 +383,15 @@ async function reactOn(page, root, emojiName) {
     // 이 글 안(윗변 조금 위 ~ 아랫변)에 있는 [반응 추가]만, 그중 글 윗부분(도구 막대)에 가까운 것
     const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
     const p = pos.filter((u) => u.y >= bb.y - 30 && u.y <= bb.y + bb.height && u.x >= bb.x - 20 && u.x <= bb.x + bb.width + 20).sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
-    if (!p) continue;
+    if (!p) { why = `글 옆 [반응 추가] 버튼을 못 찾음 (화면의 버튼 ${pos.length}개)`; continue; }
     await page.mouse.click(p.x, p.y);
-    if (!(await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false))) continue;
+    if (!(await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false))) { why = '스티커 고르는 창이 안 열림'; continue; }
     await search.fill(emojiName);
     await page.waitForTimeout(1500);
     const item = page.locator(`[role="menuitem"][aria-label=":${emojiName}:"], [role="menuitem"][aria-label*="${emojiName}"]`).filter({ visible: true }).first();
     if (await item.click({ timeout: 8000 }).then(() => true, () => false)) return true;
+    why = `스티커 목록에서 "${emojiName}"을 못 찾음`;
   }
   await page.keyboard.press('Escape').catch(() => {});
-  return false;
+  return `${why || '알 수 없음'}, 3번 시도`;
 }

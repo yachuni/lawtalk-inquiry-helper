@@ -237,6 +237,8 @@ async function trackOneInner(id, sum) {
   if (t.stage === 'approved' || (t.stage === 'posted' && t.autoPublishStarted)) await autoPublish(id, cfg);
 }
 
+const shortErr = (m) => String(m || '').replace(/\s+/g, ' ').slice(0, 120);
+
 // 대표님 게재 승인 → 로톡에 답변 게재 + 마무리 메시지 + 스레드 감사 인사 + 완료 스티커 (config.autoPublish, 기본 켜짐)
 // B/C만 (A는 GPT 초안이라 팀장님이 확인 후 직접). 실패하면 다음 확인 때 남은 단계부터 다시 (3번까지)
 async function autoPublish(id, cfg) {
@@ -289,7 +291,7 @@ async function autoPublish(id, cfg) {
       tt.stage = 'finished'; tt.finishedAt = tt.reactionSkipped;
       delete tt.error;
       store.save(st);
-      logEvent(`${it.client}: 로톡 답변 게재·마무리 완료 (완료 스티커는 달지 못했어요)`, 'ok');
+      logEvent(`${it.client}: 로톡 답변 게재·마무리 완료 (완료 스티커는 달지 못했어요 — ${shortErr(e.message)}${gchat.lastFailShot() ? ` · 화면 사진: data\\${gchat.lastFailShot()}` : ''})`, 'ok');
       store.log({ at: fmtKst(tt.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer, posted: it.posted ? 'O' : '-', messaged: 'O', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `답변 게재 완료 (${tt.answerBy || ''}, 스티커 생략)` });
       return;
     }
@@ -297,7 +299,7 @@ async function autoPublish(id, cfg) {
     tt.autoPublishFails = (tt.autoPublishFails || 0) + 1;
     tt.error = `로톡 자동 게재 실패 (${tt.autoPublishFails}/3): ${e.message}`;
     store.save(st);
-    if (!noteFailure(e.message)) logEvent(`${it.client}: 로톡 자동 게재 실패 (${tt.autoPublishFails}/3) — ${tt.autoPublishFails < 3 ? '다음 확인 때 남은 단계부터 다시' : '[답변 진행] 카드에서 확인 후 [승인 후 진행]'}`, 'warn');
+    if (!noteFailure(e.message)) logEvent(`${it.client}: 로톡 자동 게재 실패 (${tt.autoPublishFails}/3: ${shortErr(e.message)}) — ${tt.autoPublishFails < 3 ? '다음 확인 때 남은 단계부터 다시' : '[답변 진행] 카드에서 확인 후 [승인 후 진행]'}`, 'warn');
   }
 }
 
