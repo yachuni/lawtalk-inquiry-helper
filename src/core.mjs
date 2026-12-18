@@ -53,6 +53,26 @@ export function answerLater(iso) {
   for (let k = 0; k < 14 && off(kstParts(new Date(t))); k++) t += 86400000;
   return kstParts(new Date(t)).wd === '월' ? '월요일' : '휴일 다음 평일';
 }
+// 같은 이름·같은 질문이 먼저 들어와 있으면 거름 후보 '중복질문' (변호사님께 안 보냄, 당번 확인 후 중복 안내)
+function markDup(it) {
+  if (!it.dupOf || it.weekend || loadConfig().filterQuestions === false) return;
+  it.filter = '중복질문';
+  it.filterReason = `같은 이름으로 같은 질문이 ${fmtKst(it.dupOf.at)}에 먼저 들어와 있어요`;
+}
+
+// 같은 질문인지: 띄어쓰기·문장부호를 빼고 두 글자씩 쪼개 비교 (복사해 다시 올린 글, 몇 글자 고친 글은 같다고 봄)
+export function sameQuestion(a, b) {
+  const norm = (t) => String(t || '').replace(/[\s\p{P}\p{S}]+/gu, '');
+  const x = norm(a), y = norm(b);
+  if (x.length < 10 || y.length < 10) return false;
+  if (x === y) return true;
+  const grams = (t) => { const m = new Map(); for (let i = 0; i < t.length - 1; i++) { const g = t.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+  const gx = grams(x), gy = grams(y);
+  let both = 0;
+  for (const [g, n] of gx) both += Math.min(n, gy.get(g) || 0);
+  return (2 * both) / (x.length - 1 + y.length - 1) >= 0.85;
+}
+
 export function deadlineIso(receivedIso) {
   const cfg = loadConfig();
   return new Date(new Date(receivedIso).getTime() + cfg.postWindowHours * 3600 * 1000).toISOString();
@@ -256,6 +276,12 @@ export async function scan() {
       const dupNotes = [];
       const same = (await lawtalk.findByClientName(name)).filter((x) => x.id !== c.id);
       if (same.length) dupNotes.push(`로톡에 같은 이름의 다른 상담 ${same.length}건 있음`);
+      // 같은 이름 + 같은 질문(거의 같은 글)이 먼저 들어와 있으면 → 거름 후보 '중복질문'
+      let dupOf = null;
+      for (const x of same.filter((x) => (x.createdAt || '') < (c.createdAt || '9')).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 3)) {
+        const prev = st.items[x.id]?.content || (await lawtalk.getMessages(x.id).catch(() => [])).filter((m) => m.senderType === 'user' && !m.isDeleted && m.contentType === 'text').map((m) => m.content.trim()).join('\n\n');
+        if (sameQuestion(content, prev)) { dupOf = x; break; }
+      }
       if (Object.values(st.items).some((i) => i.client === name && i.id !== c.id && i.state === 'done')) dupNotes.push('이 프로그램에서 같은 이름을 처리한 기록 있음');
       let spaceCheckPending = false;
       try {
@@ -269,7 +295,7 @@ export async function scan() {
 
       const item = {
         id: c.id, client: name, content, receivedAt: c.createdAt, deadline: deadlineIso(c.createdAt),
-        state: 'new', dupNotes, posted: false, messaged: false, weekend: isWeekendWindow(c.createdAt), offKind: offKind(c.createdAt), later: answerLater(c.createdAt), autoEligible: true, spaceCheckPending,
+        state: 'new', dupNotes, dupOf: dupOf ? { id: dupOf.id, at: dupOf.createdAt } : undefined, posted: false, messaged: false, weekend: isWeekendWindow(c.createdAt), offKind: offKind(c.createdAt), later: answerLater(c.createdAt), autoEligible: true, spaceCheckPending,
       };
       st.items[c.id] = item;
       store.save(st);
@@ -279,10 +305,11 @@ export async function scan() {
         const cls = await gpt.classify(name, content);
         Object.assign(item, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
         if (cls.filter && cls.filter !== 'none' && !item.weekend && loadConfig().filterQuestions !== false) { item.filter = cls.filter; item.filterReason = cls.filterReason; }
+        markDup(item);
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
         if (item.filter) {
           note(`${name} 거름 후보(${item.filter}) → 안내 문구 작성 중 (GPT)`);
-          item.message = await gpt.draftFilterMessage(name, content, cls.category);
+          item.message = item.filter === '중복질문' ? gpt.draftDupMessage(name, cls.category) : await gpt.draftFilterMessage(name, content, cls.category);
         } else if (item.weekend) {
           note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftWeekendMessage(name, content, item.offKind, cls.category);
@@ -642,8 +669,10 @@ export async function regenerate(id) {
       const cls = await gpt.classify(it.client, it.content);
       Object.assign(it, { category: cls.category, fields: cls.fields, reason: cls.reason, summary: cls.summary });
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
+      if (!it.filterOverridden) markDup(it);
     }
-    if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content, it.category);
+    if (it.filter === '중복질문' && it.dupOf) it.message = gpt.draftDupMessage(it.client, it.category);
+    else if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content, it.category);
     else if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind, it.category);
     else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content, it.later);
     it.state = 'ready';

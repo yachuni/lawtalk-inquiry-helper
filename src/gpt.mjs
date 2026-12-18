@@ -103,6 +103,13 @@ export async function draftFilterMessage(clientName, content, category) {
   return `${greeting.trim()}\n\n${fixed}`;
 }
 
+// 같은 이름·같은 질문이 다시 들어온 경우: 짧은 인사 + 중복 안내 고정 문구 (GPT 안 씀)
+export function draftDupMessage(clientName, category) {
+  const cfg = loadConfig();
+  const fixed = phoneFor(cfg, category, readFileSync(join(TEMPLATE_DIR, '중복안내고정문구.txt'), 'utf8').replace(/\r\n/g, '\n').trim());
+  return `안녕하세요, ${clientName}님. ${cfg.firmName}입니다.\n\n${fixed}`;
+}
+
 // later: 토요일 18시 이후~월요일 9시 전(또는 공휴일 18시 이후) 접수 → 첫 문단을 '다음 평일에 답변' 안내로
 export async function draftInterimMessage(clientName, content, later = null) {
   const cfg = loadConfig();
