@@ -102,6 +102,7 @@ export async function trackAll() {
       for (const it of Object.values(st.items)) if (it.track && !it.track.reviewRequested) delete it.track.autoReviewFails;
       store.save(st);
     }
+    expireOverdue(cfg);
     const items = Object.values(store.load().items).filter((it) => trackable(it, cfg));
     const ids = items.map((it) => it.id);
     // 먼저 스페이스 목록을 한 번 훑어 글마다 답글 수를 봄 → 바뀐 글만 스레드를 엶 (실패하면 전부 예전처럼 읽음)
@@ -131,6 +132,27 @@ export async function trackAll() {
     tracking = false;
     setDoing('');
   }
+}
+
+// 게재 마감이 지났는데 로톡에 답변을 아직 못 올린 문의: 로톡에서 더는 답변을 달 수 없으니 마감 처리로 끝냄
+// (스레드·로톡에는 아무것도 안 남김, 활동 기록과 처리 기록에만). 게재를 이미 시작한 것(일부 보냄)은 건드리지 않음
+function expireOverdue(cfg) {
+  if (acting > 0) return; // [승인 후 진행] 등 게재 중이면 다음 확인 때
+  const st = store.load();
+  const now = Date.now();
+  const done = [];
+  for (const [id, it] of Object.entries(st.items)) {
+    const t = it.track;
+    if (!trackable(it, cfg) || !t || t.answerPosted || t.partsSent) continue;
+    if (!it.deadline || new Date(it.deadline).getTime() > now) continue;
+    t.prevStage = t.stage; t.stage = 'finished'; t.expired = true; t.finishedAt = new Date(now).toISOString();
+    delete t.error; delete t.autoPublishHeld;
+    done.push(it);
+    store.log({ at: fmtKst(t.finishedAt), client: it.client, category: it.category, fields: (it.fields || []).join('/'), lawyer: it.lawyer || '-', posted: it.posted ? 'O' : '-', messaged: it.messaged ? 'O' : '-', receivedAt: fmtKst(it.receivedAt), deadline: fmtKst(it.deadline, true), chatId: id, note: `게재 마감 지남 (로톡 미게재, ${STAGE_TEXT[t.prevStage] || ''})` });
+  }
+  if (!done.length) return;
+  store.save(st);
+  for (const it of done) logEvent(`${it.client}: 게재 마감(${fmtKst(it.deadline, true)})이 지나 로톡에 답변을 달 수 없어 마감 처리했어요`, 'warn');
 }
 
 // 같은 문의를 동시에 두 번 확인하지 않게 (자동 확인과 [다시 확인]이 겹칠 때)
@@ -338,7 +360,7 @@ export function needsReminder(it, cfg = loadConfig()) {
   const t = it.track;
   if (!t || t.stage !== 'waitAnswer' || t.reminded || !it.deadline) return false;
   const left = new Date(it.deadline).getTime() - Date.now();
-  return left < (cfg.remindHoursBeforeDeadline || 6) * 3600000;
+  return left > 0 && left < (cfg.remindHoursBeforeDeadline || 6) * 3600000;
 }
 
 // 팀장님이 눌러야 할 일이 있는지 (법승도우미 카드 '할 일' 수)

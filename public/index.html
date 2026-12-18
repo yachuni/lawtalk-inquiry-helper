@@ -255,7 +255,7 @@ function pendingCard(it) {
 }
 
 function doneCard(it) {
-  const fin = it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
+  const fin = it.track?.expired ? ' · <span style="color:var(--err)">게재 마감 지남 (로톡 미게재)</span>' : it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
   const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? `${it.offKind || '주말'} 접수 · 안내 메시지 ` + (it.messaged ? '✔' : '✘') : (it.lawyer || '').startsWith('거름') ? `${esc(it.lawyer)} · 안내 메시지 ${it.messaged ? '✔' : '✘'}` : it.category === 'A' ? '당번 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>${it.auto ? ' <span class="muted">(자동)</span>' : ''}
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
