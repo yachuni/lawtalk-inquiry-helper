@@ -248,7 +248,8 @@ export async function scan() {
     // 이미 처리한 문의에 의뢰인 추가 메시지가 왔는지 표시
     for (const c of chats) {
       const it = st.items[c.id];
-      if (it && it.state === 'done' && c.lastMessage?.senderType === 'user' && it.doneAt && c.lastMessage.createdAt > it.doneAt) {
+      // [확인함]을 누른 메시지(followupSeen)까지는 다시 띄우지 않음 → 그 뒤에 새 메시지가 오면 다시 표시
+      if (it && it.state === 'done' && c.lastMessage?.senderType === 'user' && it.doneAt && c.lastMessage.createdAt > it.doneAt && c.lastMessage.createdAt > (it.followupSeen || '')) {
         it.followup = { at: c.lastMessage.createdAt, preview: (c.lastMessage.content || '').slice(0, 80) };
       }
       // 승인 대기 중인데 로톡에서 직접 응대한 경우 알려줌
@@ -666,7 +667,8 @@ export function skip(id) {
 
 export function dismissFollowup(id) {
   const st = store.load();
-  if (st.items[id]) delete st.items[id].followup;
+  const it = st.items[id];
+  if (it) { it.followupSeen = it.followup?.at || new Date().toISOString(); delete it.followup; }
   store.save(st);
 }
 
