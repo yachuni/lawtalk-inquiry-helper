@@ -35,9 +35,10 @@ export function checkForUpdate({ apply = true } = {}) {
     try { local = git('rev-parse', 'HEAD'); } catch {}
     if (local === remote) return { ok: true, updated: false };
     if (!apply) return { ok: true, updated: false, available: true };
+    // 버전 숫자만 바뀐 package.json 은 다시 설치 안 함 (package-lock.json 이 바뀔 때만)
     let lockChanged = true;
     if (local) {
-      try { lockChanged = git('diff', '--name-only', local, remote).split('\n').some((f) => f === 'package-lock.json' || f === 'package.json'); } catch {}
+      try { lockChanged = git('diff', '--name-only', local, remote).split('\n').some((f) => f === 'package-lock.json'); } catch {}
     }
     git('reset', '--hard', '--quiet', 'origin/main');
     try { git('branch', '-M', 'main'); git('branch', '--set-upstream-to=origin/main', 'main'); } catch {}

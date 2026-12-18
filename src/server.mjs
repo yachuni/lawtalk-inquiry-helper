@@ -239,7 +239,7 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
     setInterval(() => { if (duty.isActive() && !fu.isTracking()) core.scan(); }, cfg.autoScanMinutes * 60 * 1000);
     console.log(`${cfg.autoScanMinutes}분마다 새 문의를 자동 확인합니다.`);
   }
-  // 30분마다 GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
+  // 5분마다(updateCheckMinutes) GitHub 업데이트 확인 → 새 버전이면 (작업 중이 아닐 때) 받아서 재시작
   setInterval(() => {
     if (busy()) return;
     const r = checkForUpdate();
@@ -247,7 +247,7 @@ server.listen(cfg.serverPort, '127.0.0.1', async () => {
       console.log(`업데이트 적용: ${r.message} → 재시작`);
       restartSelf();
     }
-  }, 30 * 60 * 1000);
+  }, (cfg.updateCheckMinutes || 5) * 60 * 1000);
 });
 
 // 당번 확인: 이번에 당번이 되면 바로 새 문의 확인, 당번이 아니게 되면 하던 일만 끝내고 쉼

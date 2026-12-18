@@ -35,6 +35,7 @@
   "debugPort": 9333,
   "serverPort": 3939,
   "autoScanMinutes": 2,
+  "updateCheckMinutes": 5,
   "updateRepo": "https://github.com/yachuni/lawtalk-inquiry-helper.git",
   "reviewer": {
     "name": "이승우",
