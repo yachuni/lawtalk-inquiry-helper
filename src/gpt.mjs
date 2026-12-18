@@ -17,6 +17,10 @@ export function runCodex(prompt, schema, timeoutMs = 180000) {
   const out = join(TMP_DIR, `out-${id}.txt`);
   const sp = join(TMP_DIR, `schema-${id}.json`);
   const args = [CODEX_JS, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', out];
+  // 세 PC가 같은 모델을 쓰게 config 로 고정 (비우면 각 PC의 Codex 앱 설정을 따름)
+  const cfg = loadConfig();
+  if (cfg.gptModel) args.push('-m', cfg.gptModel);
+  if (cfg.gptEffort) args.push('-c', `model_reasoning_effort="${cfg.gptEffort}"`);
   if (schema) {
     writeFileSync(sp, JSON.stringify(schema));
     args.push('--output-schema', sp);

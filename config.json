@@ -35,6 +35,8 @@
   "debugPort": 9333,
   "serverPort": 3939,
   "autoScanMinutes": 2,
+  "gptModel": "gpt-6.2-sol",
+  "gptEffort": "medium",
   "updateCheckMinutes": 5,
   "updateRepo": "https://github.com/yachuni/lawtalk-inquiry-helper.git",
   "reviewer": {
