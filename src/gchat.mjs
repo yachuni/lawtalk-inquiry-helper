@@ -267,12 +267,14 @@ export function readThread(ref, doneEmoji) {
     const reacted = !!doneEmoji && labels.some((l) => l && l.includes(doneEmoji) && /반응/.test(l));
     const replyCount = Number(await topic.getAttribute('data-reply-count-to-display')) || 0;
     let messages = [];
+    let reactedIds = [];
     if (replyCount > 0) {
       await openThread(page, topic);
       messages = mergeRows(await readRows(page));
+      if (doneEmoji) reactedIds = await reactedRows(page, doneEmoji);
       await closeThread(page);
     }
-    return { topicId, reacted, replyCount, messages };
+    return { topicId, reacted, replyCount, messages, reactedIds };
   });
 }
 
@@ -298,25 +300,45 @@ export function replyInThread(ref, { mention, text }) {
   });
 }
 
-// 원글에 완료 스티커(반응) 달기. 이미 있으면 그대로 둠.
-// 처음 스페이스에 올린 글(변호사님 순번 태그 글)에 완료 스티커: 스페이스 글 목록에서 글에 마우스를 올려 [반응 추가]
-export function addReaction(ref, emojiName) {
+// 스레드 안에서 완료 스티커가 달린 메시지 id 들
+function reactedRows(page, emojiName) {
+  return page.locator(`${THREAD_VIEW} div[role="group"][data-id]`).evaluateAll((els, e) => els
+    .filter((r) => [...r.querySelectorAll('[aria-label]')].some((x) => { const l = x.getAttribute('aria-label') || ''; return l.includes(e) && /반응/.test(l); }))
+    .map((r) => r.getAttribute('data-id')), emojiName);
+}
+
+// 변호사님 답변 메시지(스레드 안)에 완료 스티커. 이미 있으면 그대로 둠.
+// answerIds: 답변을 읽을 때 기억해 둔 메시지 id (없으면 스레드에서 다시 고름: 원글 쓴 사람·직원이 아닌 150자 이상 마지막 글)
+export function addReaction(ref, emojiName, answerIds) {
   return gop(async () => {
     const { page } = await spacePage();
     await page.waitForTimeout(1000);
-    let topic = await findTopic(page, ref);
-    const hasOn = async (t) => (await t.locator('[aria-label]').evaluateAll((els, e) => els.some((x) => (x.getAttribute('aria-label') || '').includes(e) && /반응/.test(x.getAttribute('aria-label'))), emojiName));
-    if (await hasOn(topic)) return 'already';
-    const picked = await reactOn(page, topic.locator('div[role="group"][data-id]').first(), emojiName);
-    if (!picked) throw new Error('완료 스티커 창을 열지 못했습니다.');
-    await page.waitForTimeout(2000);
-    topic = await findTopic(page, ref);
-    if (!(await hasOn(topic))) throw new Error('완료 스티커가 달렸는지 확인하지 못했습니다.');
-    return 'added';
+    const topic = await findTopic(page, ref);
+    await openThread(page, topic);
+    try {
+      let ids = (answerIds || []).filter(Boolean);
+      const rows = mergeRows(await readRows(page));
+      if (!ids.some((x) => rows.some((m) => m.ids.includes(x)))) {
+        const cfg = loadConfig();
+        const staff = (cfg.operators || []).map((o) => o.name).filter(Boolean);
+        const ans = rows.filter((m, i) => i > 0 && m.uid !== rows[0].uid && !staff.some((n) => (m.name || '').includes(n)) && m.text.length >= 150).pop();
+        if (!ans) throw new Error('스레드에서 변호사님 답변 글을 찾지 못해 완료 스티커를 달지 못했습니다.');
+        ids = ans.ids;
+      }
+      const has = async () => (await reactedRows(page, emojiName)).some((x) => ids.includes(x));
+      if (await has()) return 'already';
+      const target = page.locator(`${THREAD_VIEW} div[role="group"][data-id="${ids[0]}"]`).first();
+      if (!(await reactOn(page, target, emojiName))) throw new Error('완료 스티커 창을 열지 못했습니다.');
+      await page.waitForTimeout(2000);
+      if (!(await has())) throw new Error('완료 스티커가 답변 글에 달렸는지 확인하지 못했습니다.');
+      return 'added';
+    } finally {
+      await closeThread(page);
+    }
   });
 }
 
-// 글(root)에 마우스를 올려 [반응 추가] → 검색해서 스티커 선택. 도구 막대가 늦게 뜨거나 다른 글 것을 누를 수 있어 3번까지
+// 글(root)에 마우스를 올려 [반응 추가] (그 글 가로 범위 안의 버튼만) → 검색해서 스티커 선택. 도구 막대가 늦게 뜨거나 다른 글 것을 누를 수 있어 3번까지
 async function reactOn(page, root, emojiName) {
   const search = page.locator('input[aria-label="검색"]').filter({ visible: true }).last();
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -332,7 +354,7 @@ async function reactOn(page, root, emojiName) {
     await page.waitForTimeout(1000 + attempt * 500);
     // 이 글 안(윗변 조금 위 ~ 아랫변)에 있는 [반응 추가]만, 그중 글 윗부분(도구 막대)에 가까운 것
     const pos = await page.getByRole('button', { name: '반응 추가' }).evaluateAll((bs) => bs.map((x) => x.getBoundingClientRect()).filter((r) => r.width && r.y > 0 && r.y < innerHeight).map((r) => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })));
-    const p = pos.filter((u) => u.y >= bb.y - 30 && u.y <= bb.y + bb.height).sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
+    const p = pos.filter((u) => u.y >= bb.y - 30 && u.y <= bb.y + bb.height && u.x >= bb.x - 20 && u.x <= bb.x + bb.width + 20).sort((u, v) => Math.abs(u.y - bb.y) - Math.abs(v.y - bb.y))[0];
     if (!p) continue;
     await page.mouse.click(p.x, p.y);
     if (!(await search.waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false))) continue;

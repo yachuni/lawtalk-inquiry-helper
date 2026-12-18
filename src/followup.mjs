@@ -84,7 +84,7 @@ function judge(thread, cfg) {
   const approved = after.some((m) => m.name.includes(rv) && isApproval(m.text));
   const reviewReq = after.some((m) => (m.uid === teamUid && (m.mentions.some((x) => x.includes(rv)) || /검토/.test(m.text))) || m.name.includes(rv));
   const thanked = approved && after.some((m, k) => m.uid === teamUid && k > after.findIndex((x) => x.name.includes(rv)));
-  return { stage: approved ? 'approved' : reviewReq ? 'reviewing' : 'answered', answer: msgs[ai].text, answerBy: msgs[ai].name, thanked };
+  return { stage: approved ? 'approved' : reviewReq ? 'reviewing' : 'answered', answer: msgs[ai].text, answerBy: msgs[ai].name, answerIds: msgs[ai].ids, thanked };
 }
 
 // 주기적으로: 진행 중인 문의의 스레드를 차례로 읽어 단계 갱신
@@ -191,6 +191,8 @@ async function trackOneInner(id, sum) {
     if (lw) { it.lawyer = lw.name; delete it.lawyerFromThread; }
   }
   const j = judge(thread, cfg);
+  // 완료 스티커는 변호사님 답변 글에 (원글에 달린 예전 스티커도 인정)
+  if ((j.answerIds || t.answerIds || []).some((x) => (thread.reactedIds || []).includes(x))) t.reacted ||= t.lastCheck;
   if (j.answer && !t.answerPosted) {
     // 답변이 바뀌었으면(수정본) 게재 문구도 새로
     if (t.answer !== j.answer) {
@@ -198,6 +200,7 @@ async function trackOneInner(id, sum) {
       if (!t.closingSent) delete t.closing; // 미리 만든 마무리 문구는 바뀐 답변으로 다시
     }
     t.answerBy = j.answerBy;
+    if (j.answerIds?.length) t.answerIds = j.answerIds;
   }
   if (j.thanked) t.thanked ||= t.lastCheck;
   if (t.answerPosted) t.stage = t.reacted && (t.closingSent || t.skipClosing) ? 'finished' : 'posted';
@@ -429,9 +432,9 @@ export function finish(id, { answerText, closing, doAnswer, doClosing, doThanks,
         res.push('스레드에 감사 인사를 남겼습니다.');
       }
       if (doReaction && !it.track.reacted) {
-        await gchat.addReaction({ topicId: it.track.topicId, client: it.client }, cfg.doneEmoji);
+        await gchat.addReaction({ topicId: it.track.topicId, client: it.client }, cfg.doneEmoji, it.track.answerIds);
         st = store.load(); st.items[id].track.reacted = new Date().toISOString(); store.save(st);
-        res.push('스페이스 글에 완료 스티커를 달았습니다.');
+        res.push('변호사님 답변 글에 완료 스티커를 달았습니다.');
       }
     }
     st = store.load(); it = st.items[id];
