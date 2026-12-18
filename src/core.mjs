@@ -53,7 +53,7 @@ export function answerLater(iso) {
   for (let k = 0; k < 14 && off(kstParts(new Date(t))); k++) t += 86400000;
   return kstParts(new Date(t)).wd === '월' ? '월요일' : '휴일 다음 평일';
 }
-// 같은 이름·같은 질문이 먼저 들어와 있으면 거름 후보 '중복질문' (변호사님께 안 보냄, 당번 확인 후 중복 안내)
+// 같은 이름·같은 질문이 먼저 들어와 있으면 거름 후보 '중복질문' (변호사님께 안 보냄, 당번 확인 후 안내 없이 끝냄)
 function markDup(it) {
   if (!it.dupOf || it.weekend || loadConfig().filterQuestions === false) return;
   it.filter = '중복질문';
@@ -309,7 +309,7 @@ export async function scan() {
         item.post = gpt.buildSpacePost({ 시작: fmtKst(item.receivedAt), 마감: fmtKst(item.deadline, true), 의뢰인: name, 문의내용: content });
         if (item.filter) {
           note(`${name} 거름 후보(${item.filter}) → 안내 문구 작성 중 (GPT)`);
-          item.message = item.filter === '중복질문' ? gpt.draftDupMessage(name, cls.category) : await gpt.draftFilterMessage(name, content, cls.category);
+          item.message = item.filter === '중복질문' ? '' : await gpt.draftFilterMessage(name, content, cls.category); // 중복질문은 안내 없이 끝냄
         } else if (item.weekend) {
           note(`${name} ${item.offKind} 접수 → ${item.offKind} 안내 문구 작성 중 (GPT)`);
           item.message = await gpt.draftWeekendMessage(name, content, item.offKind, cls.category);
@@ -374,7 +374,7 @@ export async function scan() {
 // ---------- 자동 진행 ----------
 // config.autoApprove (기본 켜짐). 한 문의당 한 번만 시도하고, 실패하거나 확인이 필요하면 승인 화면에 남김.
 export function autoBlock(it, cfg = loadConfig()) {
-  if (it.filter) return `거름 후보 (${it.filter}: ${it.filterReason || ''}) — 확인 후 [거름 안내 보내기] 또는 [변호사님께 전달]을 눌러 주세요`;
+  if (it.filter) return `거름 후보 (${it.filter}: ${it.filterReason || ''}) — 확인 후 ${it.filter === '중복질문' ? '[중복으로 끝내기]' : '[거름 안내 보내기]'} 또는 [변호사님께 전달]을 눌러 주세요`;
   if ((it.dupNotes || []).length) return `중복 의심 (${it.dupNotes.join(' / ')})`;
   if (!it.category) return '분류 안 됨';
   const minLeft = cfg.autoMinHoursLeft ?? 12;
@@ -538,6 +538,16 @@ async function approveInner(id, { category, lawyer, post, message, doPost, doMes
   const result = [];
 
   // 거름(서면 작성 요청·실행 요구): 변호사님께 전달하지 않고 안내 메시지만 (당번이 확인 후)
+  // 같은 이름·같은 질문: 의뢰인에게 아무것도 안 보내고 끝냄
+  if (it.filter === '중복질문') {
+    it.state = 'done';
+    it.doneAt = new Date().toISOString();
+    it.lawyer = '거름 (중복질문, 안내 없음)';
+    delete it.autoHeld;
+    store.save(st);
+    logEvent(`${it.client}: 같은 질문이 먼저 들어와 있어 중복으로 끝냄 (변호사님께 전달·안내 없음)`, 'ok');
+    return ['중복 질문으로 끝냈습니다. (변호사님께 전달·로톡 안내 없음)'];
+  }
   if (it.filter) {
     if (message) it.message = message;
     if (!it.messaged) {
@@ -671,7 +681,7 @@ export async function regenerate(id) {
       it.post = gpt.buildSpacePost({ 시작: fmtKst(it.receivedAt), 마감: fmtKst(it.deadline, true), 의뢰인: it.client, 문의내용: it.content });
       if (!it.filterOverridden) markDup(it);
     }
-    if (it.filter === '중복질문' && it.dupOf) it.message = gpt.draftDupMessage(it.client, it.category);
+    if (it.filter === '중복질문') it.message = '';
     else if (it.filter) it.message = await gpt.draftFilterMessage(it.client, it.content, it.category);
     else if (it.weekend) it.message = await gpt.draftWeekendMessage(it.client, it.content, it.offKind, it.category);
     else if (it.category !== 'A') it.message = await gpt.draftInterimMessage(it.client, it.content, it.later);

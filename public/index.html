@@ -200,6 +200,13 @@ function pendingCard(it) {
   const partial = it.posted && !it.messaged ? `<div class="warn">스페이스 등록은 완료됨 · 로톡 중간 안내만 남았습니다.</div>` : '';
   const body = it.state === 'new'
     ? `<div class="muted" style="margin-top:10px">GPT가 분류·문구 작성 중입니다…</div>`
+    : it.filter === '중복질문'
+      ? `<div class="warn" style="background:#fef2f2;border-color:#fecaca;color:#991b1b">🚫 <b>거름 후보: 중복 질문</b> — ${esc(it.filterReason || '')}<br>
+           맞으면 <b>[중복으로 끝내기]</b> (변호사님께 전달 안 함, 로톡에도 아무것도 안 보냄), 다른 질문이면 <b>[변호사님께 전달]</b></div>
+         <div class="actions"><span class="sp"></span>
+         <button onclick="openChat('${it.id}')">로톡에서 보기</button>
+         <button onclick="unfilter('${it.id}')">변호사님께 전달</button>
+         <button class="primary" onclick="approve('${it.id}')">중복으로 끝내기</button></div>`
     : it.filter
       ? `<div class="warn" style="background:#fef2f2;border-color:#fecaca;color:#991b1b">🚫 <b>거름 후보: ${esc({ 서면작성: '서면 작성 요청', 실행요구: '실행·책임 요구' }[it.filter] || it.filter)}</b> — ${esc(it.filterReason || '')}<br>
            맞으면 <b>[거름 안내 보내기]</b> (변호사님께 전달 안 함, 아래 안내 메시지만 로톡에 보냄), 일반 질문이면 <b>[변호사님께 전달]</b> (순번 배정·스페이스 등록·중간 안내 자동)</div>
@@ -264,7 +271,7 @@ function pendingCard(it) {
 
 function doneCard(it) {
   const fin = it.track?.expired ? ' · <span style="color:var(--err)">게재 마감 지남 (로톡 미게재)</span>' : it.track?.stage === 'finished' ? ' · <span class="ok">답변 게재·마무리 완료</span>' : '';
-  const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? `${it.offKind || '주말'} 접수 · 안내 메시지 ` + (it.messaged ? '✔' : '✘') : (it.lawyer || '').startsWith('거름') ? `${esc(it.lawyer)} · 안내 메시지 ${it.messaged ? '✔' : '✘'}` : it.category === 'A' ? '당번 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
+  const res = (it.state === 'skipped' ? '건너뜀' : it.weekend ? `${it.offKind || '주말'} 접수 · 안내 메시지 ` + (it.messaged ? '✔' : '✘') : (it.lawyer || '').startsWith('거름 (중복') ? esc(it.lawyer) : (it.lawyer || '').startsWith('거름') ? `${esc(it.lawyer)} · 안내 메시지 ${it.messaged ? '✔' : '✘'}` : it.category === 'A' ? '당번 직접 답변' : `${esc(it.lawyer)} 변호사 배정 · 스페이스 ${it.posted ? '✔' : '✘'} · 중간안내 ${it.messaged ? '✔' : '✘'}`) + fin;
   return `<div class="card done"><div class="row"><b>${esc(it.client)}</b>${it.auto ? ' <span class="muted">(자동)</span>' : ''}
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
     <span class="muted">${res}</span><span style="flex:1"></span>
@@ -507,7 +514,8 @@ async function approve(id, forceCat) {
   const card = document.querySelector(`.card[data-id="${id}"]`);
   let what = [];
   const item = S.items.find((i) => i.id === id);
-  if (item && item.filter) what = ['로톡에 거름 안내 메시지 발송 (변호사님께 전달 안 함, 스페이스 등록 없음)'];
+  if (item && item.filter === '중복질문') what = ['중복 질문으로 끝냄 (변호사님께 전달 안 함, 로톡에도 아무것도 안 보냄)'];
+  else if (item && item.filter) what = ['로톡에 거름 안내 메시지 발송 (변호사님께 전달 안 함, 스페이스 등록 없음)'];
   else if (item && item.weekend) what = ['로톡에 주말 안내 메시지 발송 (스페이스 등록 없음)'];
   else if (d.category === 'A') what = ['당번 직접 답변 대상으로 기록 (스페이스 등록·중간 안내 없음)', '[답변 진행]에 GPT 답변 초안 준비'];
   else {
