@@ -50,3 +50,19 @@ export function reset() {
   if (existsSync(file())) unlinkSync(file());
   try { unlinkSync(metaFile()); } catch {}
 }
+
+// 기준을 바꿀 때 확인하는 시험 문의: 기본(templates) + 당번이 '거름에 추가'로 넣은 문의 요지(공유 폴더, 개인정보 없이)
+const casesFile = () => join(stateDir(), '거름시험문의.json');
+export function addedCases() {
+  try { return JSON.parse(readFileSync(casesFile(), 'utf8')); } catch { return []; }
+}
+export function testCases() {
+  const base = JSON.parse(readFileSync(join(TEMPLATE_DIR, '거름시험문의_기본.json'), 'utf8'));
+  return [...base, ...addedCases().slice(-8)];
+}
+export function addCase(c) {
+  const list = addedCases();
+  list.push({ ...c, at: new Date().toISOString(), by: label(me()) });
+  writeFileSync(casesFile() + '.tmp', JSON.stringify(list.slice(-40), null, 1), 'utf8');
+  renameSync(casesFile() + '.tmp', casesFile());
+}

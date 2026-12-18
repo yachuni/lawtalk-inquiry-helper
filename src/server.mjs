@@ -154,6 +154,37 @@ const server = http.createServer(async (req, res) => {
       const r = await gpt.classify('시험', String(b.content), String(b.text || '').trim() || undefined);
       return send(res, 200, { filter: r.filter, filterReason: r.filterReason, category: r.category, reason: r.reason });
     }
+    // 거름에 추가: 문의를 분석해 고친 기준 안 + 시험 결과 (저장 안 함)
+    if (req.method === 'POST' && url.pathname === '/api/filter-learn') {
+      const b = await readBody(req);
+      const content = String(b.content || '').trim();
+      if (content.length < 10) return send(res, 400, { error: '거를 문의 내용을 붙여 넣어 주세요.' });
+      const plan = await gpt.learnFilter(content, b.note);
+      plan.criteria = String(plan.criteria || '').trim();
+      if (plan.criteria.length < 20 || plan.criteria.length > 6000) return send(res, 500, { error: 'GPT가 만든 기준 길이가 이상해요. 다시 눌러 주세요.' });
+      // 새 문의 + 예전 시험 문의를 고친 기준으로 분류해 봄 (5개씩 동시에)
+      const cases = [{ expect: 'filter', text: content, isNew: true }, ...criteria.testCases()];
+      const tests = new Array(cases.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: 5 }, async () => {
+        while (next < cases.length) {
+          const i = next++;
+          const c = cases[i];
+          try {
+            const r = await gpt.classify('시험', c.text, plan.criteria);
+            tests[i] = { text: c.text, isNew: !!c.isNew, expect: c.expect, got: r.filter, why: r.filterReason, ok: (r.filter !== 'none') === (c.expect === 'filter') };
+          } catch (e) { tests[i] = { text: c.text, isNew: !!c.isNew, expect: c.expect, got: '시험 실패', why: e.message, ok: false }; }
+        }
+      }));
+      return send(res, 200, { ...plan, tests });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/filter-learn/save') {
+      const b = await readBody(req);
+      criteria.save(b.criteria);
+      if (String(b.gist || '').trim()) criteria.addCase({ expect: 'filter', kind: String(b.kind || ''), text: String(b.gist).trim() });
+      core.logEvent(`${duty.label(duty.me())} PC에서 거름 기준에 질문을 추가했어요 (${b.kind || ''}: ${String(b.change || '').slice(0, 80)})`, 'info');
+      return send(res, 200, criteria.info());
+    }
     if (req.method === 'POST' && url.pathname === '/api/settings') { core.saveSettings(await readBody(req)); return send(res, 200, { ok: true }); }
     // 법승도우미용: 상태(카드 표시), 화면 보기, 끄기
     if (req.method === 'GET' && url.pathname === '/api/status') return send(res, 200, hubStatus());

@@ -67,6 +67,20 @@ export async function classify(clientName, content, criteriaText) {
   return r;
 }
 
+// 거를 문의 하나를 분석해 거름 기준을 고친 안을 만듦 (저장은 안 함)
+const learnSchema = {
+  type: 'object',
+  properties: { criteria: { type: 'string' }, change: { type: 'string' }, kind: { type: 'string' }, gist: { type: 'string' } },
+  required: ['criteria', 'change', 'kind', 'gist'],
+  additionalProperties: false,
+};
+export async function learnFilter(content, note) {
+  const tpl = readFileSync(join(TEMPLATE_DIR, '거름학습지시문.txt'), 'utf8');
+  const memo = String(note || '').trim() ? `\n당번 메모 (거를 이유): ${String(note).trim()}\n` : '';
+  const text = await runCodex(fill(tpl, { 거름기준: criteria.current(), 문의내용: content, 메모: memo }), learnSchema, 240000);
+  return JSON.parse(text);
+}
+
 // A유형(회생·파산)이면 고정 문구 속 서울 사무소 번호를 회생팀 번호로
 const phoneFor = (cfg, category, text) => (category === 'A' && cfg.phoneA ? text.split(cfg.phone).join(cfg.phoneA) : text);
 

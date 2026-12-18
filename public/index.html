@@ -105,6 +105,14 @@
       · <b>거를 질문</b>은 "- 종류이름: 설명" 모양으로 적어 주세요 (종류이름이 카드에 표시돼요). · <b>거르지 않을 질문</b>도 적어 두면 잘못 거르는 일이 줄어요.<br>
       · 세 PC가 같은 기준을 써요. 저장하면 바로 다음 새 문의부터 적용돼요. 예전 기준은 공유 폴더 <code>거름기준_예전</code>에 남아요.
     </div>
+    <div style="margin-top:14px;padding:12px;border:1px solid #fecaca;background:#fef2f2;border-radius:8px">
+      <b>🚫 거를 질문 추가하기</b> <span class="muted">— 변호사님께 가면 안 되는 문의를 붙여 넣으면 GPT가 왜 걸러야 하는지 분석해 아래 기준을 고쳐 줘요. 저장 전에 예전 거름 질문·일반 질문으로 시험도 해요. (1~3분)</span>
+      <textarea id="critNew" style="min-height:90px;margin-top:6px" placeholder="걸러야 할 로톡 문의 내용을 그대로 붙여 넣어 주세요"></textarea>
+      <input id="critNote" style="width:100%;margin-top:6px;box-sizing:border-box" placeholder="(선택) 왜 걸러야 하는지 한 줄 — 예: 합의서에 넣을 내용을 묻는 건 서면 작성이라서">
+      <div class="actions"><span class="sp"></span><button class="primary" id="learnBtn" onclick="learnCriteria()">분석해서 기준 고치기</button></div>
+      <div id="learnOut"></div>
+    </div>
+    <div style="margin-top:14px"><b>지금 기준</b> <span class="muted">— 직접 고쳐도 돼요</span></div>
     <textarea id="critText" style="min-height:260px;margin-top:8px"></textarea>
     <div class="actions"><span class="muted" id="critMeta"></span><span class="sp"></span>
       <button onclick="resetCriteria()">기본 기준으로 되돌리기</button>
@@ -261,6 +269,7 @@ function doneCard(it) {
     ${it.category ? `<span class="badge ${it.category}">${it.category}</span>` : ''}
     <span class="muted">${res}</span><span style="flex:1"></span>
     ${it.state === 'skipped' && ['B', 'C'].includes(it.category) && !it.weekend && !it.filter ? `<button onclick="event.stopPropagation();manual('${it.id}')" title="구글챗에 직접 올린 문의라면 변호사님 답변을 계속 따라가요">답변 따라가기</button>` : ''}
+    ${it.content && it.posted && !(it.lawyer || '').startsWith('거름') ? `<button onclick="event.stopPropagation();toFilter('${it.id}')" title="변호사님께 가면 안 되는 문의였다면 거름 기준에 추가해요">거름에 추가</button>` : ''}
     <span class="muted">게재 마감 ${esc(it.deadlineText)}</span></div></div>`;
 }
 
@@ -552,6 +561,47 @@ async function testCriteria() {
       : `🚫 <b>거름: ${esc(r.filter)}</b> <span class="muted">— ${esc(r.filterReason)}</span>`;
   } catch (e) { out.textContent = ''; toast(e.message, true); }
   btn.disabled = false;
+}
+
+let learned = null;
+async function learnCriteria() {
+  const content = document.getElementById('critNew').value.trim();
+  if (content.length < 10) return toast('거를 문의 내용을 붙여 넣어 주세요.', true);
+  const btn = document.getElementById('learnBtn'), out = document.getElementById('learnOut');
+  btn.disabled = true; learned = null;
+  out.innerHTML = '<div class="muted" style="margin-top:8px">GPT가 문의를 분석해 기준을 고치고, 시험 문의로 확인하는 중… (1~3분, 이 창은 닫아도 돼요)</div>';
+  try {
+    const r = await api('/api/filter-learn', { content, note: document.getElementById('critNote').value });
+    learned = r;
+    const bad = r.tests.filter((t) => !t.ok);
+    const row = (t) => `<tr><td>${t.ok ? '✔' : '❌'}</td><td>${t.isNew ? '<b>이번 문의</b>' : esc(t.text.slice(0, 60)) + (t.text.length > 60 ? '…' : '')}</td>
+      <td>${t.expect === 'filter' ? '걸러야 함' : '전달해야 함'}</td><td>${t.got === 'none' ? '전달' : '거름: ' + esc(t.got)}</td></tr>`;
+    out.innerHTML = `<div style="margin-top:10px"><b>바꾼 점</b> (${esc(r.kind)}): ${esc(r.change)}</div>
+      <div style="margin-top:8px">${bad.length ? `<span style="color:var(--err)"><b>시험 ${r.tests.length}개 중 ${bad.length}개가 기대와 달라요.</b> 저장하지 말고 메모를 더 적어 다시 눌러 보세요.</span>` : `<span class="ok">시험 ${r.tests.length}개 모두 맞았어요.</span>`}</div>
+      <details style="margin-top:6px" ${bad.length ? 'open' : ''}><summary class="muted">시험 결과 보기</summary><table style="font-size:13px;margin-top:4px">${r.tests.map(row).join('')}</table></details>
+      <details style="margin-top:6px"><summary class="muted">고친 기준 전문 보기</summary><div class="content" style="white-space:pre-wrap">${esc(r.criteria)}</div></details>
+      <div class="actions"><span class="sp"></span><button onclick="learnCancel()">취소</button><button class="primary" onclick="learnSave()">이대로 저장</button></div>`;
+  } catch (e) { out.innerHTML = ''; toast(e.message, true); }
+  btn.disabled = false;
+}
+function learnCancel() { learned = null; document.getElementById('learnOut').innerHTML = ''; }
+async function learnSave() {
+  if (!learned) return;
+  const bad = learned.tests.filter((t) => !t.ok).length;
+  if (!(await ask(`${bad ? `⚠ 시험 ${bad}개가 기대와 달라요.\n` : ''}고친 기준을 저장할까요?\n세 PC 모두 다음 새 문의부터 이 기준으로 걸러요. (예전 기준은 거름기준_예전 폴더에 남아요)`))) return;
+  try {
+    await api('/api/filter-learn/save', { criteria: learned.criteria, gist: learned.gist, kind: learned.kind, change: learned.change });
+    toast('거름 기준에 추가했어요. 다음 새 문의부터 적용돼요.');
+    learned = null; document.getElementById('learnOut').innerHTML = ''; document.getElementById('critNew').value = ''; document.getElementById('critNote').value = '';
+    await loadCriteria(true);
+  } catch (e) { toast(e.message, true); }
+}
+// 카드의 [거름에 추가]: 기준 탭을 열고 문의 내용을 넣어 둠
+function toFilter(id) {
+  const it = S.items.find((x) => x.id === id);
+  openSet('crit');
+  document.getElementById('critNew').value = it?.content || '';
+  document.getElementById('critNew').scrollIntoView({ block: 'center' });
 }
 
 async function unfilter(id) {
