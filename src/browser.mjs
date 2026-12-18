@@ -53,17 +53,28 @@ export async function getContext() {
 }
 
 // host가 같은 탭이 있으면 재사용, 없으면 새 탭
+// 한 번 쓴 탭은 기억해 두고 계속 씀: 구글 로그인이 풀려 탭이 accounts.google.com 으로 넘어가도
+// 같은 탭을 다시 쓰게 해서, 1분마다 새 탭이 생기던 문제를 막음
+const remembered = new Map();
+const hostOf = (u) => { try { return new URL(u).host; } catch { return ''; } };
+const sameSite = (want, u) => { const h = hostOf(u); return h === want || (want.endsWith('google.com') && h === 'accounts.google.com'); };
 export async function getPage(url, { navigate = true } = {}) {
   const ctx = await getContext();
-  const host = new URL(url).host;
-  let page = ctx.pages().find((p) => {
-    try { return new URL(p.url()).host === host; } catch { return false; }
-  });
+  const host = hostOf(url);
+  let page = remembered.get(host);
+  if (!page || page.isClosed() || !ctx.pages().includes(page)) {
+    const cands = ctx.pages().filter((p) => sameSite(host, p.url()));
+    page = cands.find((p) => hostOf(p.url()) === host) || cands[0] || null;
+    // 구글챗 탭이 여러 개 쌓였으면 하나만 남김 (로그인 화면 탭은 사람이 쓰는 중일 수 있어 둠. 로톡 탭은 다른 용도로 쓰여 안 건드림)
+    if (host === 'chat.google.com') for (const p of cands) if (p !== page && hostOf(p.url()) === host) await p.close().catch(() => {});
+  }
   if (!page) {
     page = await ctx.newPage();
+    remembered.set(host, page);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
-  } else if (navigate && !page.url().startsWith(url)) {
-    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    return page;
   }
+  remembered.set(host, page);
+  if (navigate && !page.url().startsWith(url)) await page.goto(url, { waitUntil: 'domcontentloaded' });
   return page;
 }
